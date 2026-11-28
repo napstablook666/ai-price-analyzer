@@ -100,6 +100,7 @@
               <label class="check-label dev-mode-toggle"><input id="dev-mode" type="checkbox"><span>开发模式</span></label>
             </div>
             <p class="registry-status" id="plugin-registry-status" role="status" aria-live="polite">尚未拉取插件仓库</p>
+            <p class="registry-status" id="plugin-registry-patches" role="status" aria-live="polite" hidden></p>
 <section class="dev-plugin-panel" id="dev-plugin-panel" hidden aria-labelledby="dev-plugin-title">
               <div class="dev-plugin-heading"><div><h4 id="dev-plugin-title">本地插件</h4><p>只加载到本机，关闭开发模式会一并卸载。</p></div><label class="button button-quiet button-small file-button"><span data-icon="upload" class="icon"></span><span>选择 JSON 文件</span><input id="dev-plugin-file" type="file" accept="application/json,.json"></label></div>
               <textarea id="dev-plugin-spec" class="dev-plugin-spec" rows="6" spellcheck="false" placeholder="粘贴插件 JSON 规格"></textarea>

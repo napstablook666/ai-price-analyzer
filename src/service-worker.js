@@ -7,10 +7,11 @@ import { buildStationRequest, resolveStationCollection } from "./core/request-st
 import { REFRESH_CONFIRMATION_REQUIRED_CODE, REFRESH_CONFIRMATION_REQUIRED_MESSAGE, REFRESH_PREFLIGHT_TTL_MS, assertRefreshConfirmation, pageSessionStatusReason, refreshStationSignature, requiresPageSessionPreflight, sanitizePreflightUrl } from "./core/refresh-preflight.js";
 import { inferStationAdapter } from "./core/adapters.js";
 import { addProviderStationPresets } from "./core/station-presets.js";
-import { loadSitePluginForStation, loadSitePlugins, pruneSitePlugins, syncSitePlugins, syncSpecSitePlugins, unloadSpecSitePlugin } from "./site-plugins/loader.js";
+import { loadSitePluginForStation, loadSitePlugins, pruneSitePlugins, setPluginPatches, syncSitePlugins, syncSpecSitePlugins, unloadSpecSitePlugin } from "./site-plugins/loader.js";
 import { sitePluginById, sitePluginCatalogForStations, sitePluginForStation } from "./site-plugins/catalog.js";
 import { activeCatalogForStations, activePluginIds, activeSitePluginForStation, installedPluginIds, setActivePluginIds } from "./site-plugins/activation.js";
 import { PLUGIN_REGISTRY_SNAPSHOT } from "./site-plugins/registry-snapshot.js";
+import { buildPluginPatches } from "./core/plugin-patch.js";
 import { DEFAULT_PLUGIN_REGISTRY_URL, comparePluginVersions, installedPluginSpecs, normalizeLocalPlugins, normalizePluginSpec, normalizeRegistryPayload, normalizeRegistryState, pluginUpdateState, registryStateAfterRefresh } from "./core/declarative-plugin.js";
 import { ensurePageBridge, findOrOpenPageTab } from "./core/page-tabs.js";
 import { runWithConcurrency, withKeyedLock } from "./core/concurrency.js";
@@ -89,12 +90,23 @@ async function adoptStationPlugins(stations, settings) {
   return next;
 }
 
+// 仓库补丁：只改数值与别名。被拒的补丁不能静默丢，界面要能看到为什么没生效。
+let pluginPatchReport = { applied: [], rejected: [] };
+
+function applyRegistryPatches(registry = {}) {
+  const { patches, rejected } = buildPluginPatches(registry.entries || [], { bundledVersion: bundledPluginVersion() });
+  setPluginPatches(patches);
+  pluginPatchReport = { applied: [...patches.keys()], rejected };
+  return pluginPatchReport;
+}
+
 // 仓库安装与本地开发的声明式插件只在内存注册表里，service worker 重启后要重新拼一次。
 async function ensureWorkspacePlugins({ force = false } = {}) {
   if (workspacePluginsSynced && !force) return;
   try {
     const settings = await getSettings();
     setActivePluginIds(installedPluginIds(settings));
+    applyRegistryPatches(normalizeRegistryState(settings.pluginRegistry));
     syncSpecSitePlugins(installedPluginSpecs(settings));
     workspacePluginsSynced = true;
   } catch (error) {
@@ -1616,7 +1628,9 @@ async function pluginWorkspaceState() {
     repositoryPlugins: [...activeIds]
       .filter(id => !localIds.has(id))
       .map(id => describePlugin(id, { registry, record: registry.installed[id] })),
-    extension: { id: manifest.id || "", version: manifest.version || "", updateUrl: manifest.update_url || "" }
+    extension: { id: manifest.id || "", version: manifest.version || "", updateUrl: manifest.update_url || "" },
+    // 补丁生效与被拒都要能查到：静默丢弃会让人以为改过了。
+    patches: { applied: [...pluginPatchReport.applied], rejected: pluginPatchReport.rejected.map(item => ({ ...item })) }
   };
 }
 
@@ -1634,6 +1648,7 @@ async function refreshPluginRegistry(message = {}) {
       // 拉取失败保留上次成功的缓存，只记错误。
       next = { ...current, url, error: error.message || String(error) };
     }
+    if (!next.error) applyRegistryPatches(next);
     await persistSettings({ ...settings, pluginRegistry: next });
     return pluginWorkspaceState();
   });

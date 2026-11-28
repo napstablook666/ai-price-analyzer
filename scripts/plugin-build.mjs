@@ -14,6 +14,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { FORBIDDEN_PATCH_FIELDS, PATCHABLE_PATCH_FIELDS } from "../src/core/declarative-plugin.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // 插件源目录：独立仓库默认并排签出在 ../plugins，签出到别处时用 PLUGIN_DIR 环境变量指向。
@@ -78,7 +79,44 @@ function loadPlugin(id) {
   const modelsFile = path.join(dir, "models.json");
   const models = fs.existsSync(modelsFile) ? readJson(modelsFile) : { aliases: {} };
   const aliases = models?.aliases && typeof models.aliases === "object" ? models.aliases : {};
-  return { id, dir, manifest, kind: "price", source: fs.readFileSync(pluginFile, "utf8"), aliases, icon: findSiteIcon(dir) };
+  return { id, dir, manifest, kind: "price", source: fs.readFileSync(pluginFile, "utf8"), aliases, icon: findSiteIcon(dir), patch: readPluginPatch(id, dir) };
+}
+
+// 仓库补丁：只改数值与别名，改不了采集行为。版本必须高于当前扩展版本，
+// 否则补丁永远追不上内置代码，也不会有人知道它没生效。
+function readPluginPatch(id, dir) {
+  const file = path.join(dir, "patch.json");
+  if (!fs.existsSync(file)) return null;
+  const raw = readJson(file);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`plugins/${id}/patch.json 必须是对象`);
+  const allowed = ["version", ...PATCHABLE_PATCH_FIELDS];
+  for (const key of Object.keys(raw)) {
+    if (!allowed.includes(key)) throw new Error(`plugins/${id}/patch.json 有未知字段：${key}`);
+  }
+  const forbidden = FORBIDDEN_PATCH_FIELDS.filter(field => raw[field] !== undefined);
+  if (forbidden.length) throw new Error(`plugins/${id}/patch.json 不能改变采集行为：${forbidden.join("、")}`);
+  const version = String(raw.version || "").trim();
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`plugins/${id}/patch.json 的 version 必须是 x.y.z`);
+  if (compareVersions(version, BUNDLED_VERSION) <= 0) {
+    throw new Error(`plugins/${id}/patch.json 的 version ${version} 必须高于当前扩展版本 ${BUNDLED_VERSION}`);
+  }
+  const patch = {};
+  for (const field of PATCHABLE_PATCH_FIELDS) {
+    if (raw[field] !== undefined) patch[field] = raw[field];
+  }
+  if (!Object.keys(patch).length) throw new Error(`plugins/${id}/patch.json 没有任何可补丁字段`);
+  return { version, ...patch };
+}
+
+function compareVersions(left, right) {
+  const a = String(left).split(".").map(Number);
+  const b = String(right).split(".").map(Number);
+  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+    const x = a[index] || 0;
+    const y = b[index] || 0;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
 }
 
 // 插件目录里的图标源文件名固定，不额外加 manifest 字段。
@@ -139,14 +177,19 @@ function registryEntries(plugins) {
     return {
       id: manifest.id,
       name: manifest.name || manifest.id,
-      version: String(manifest.version || BUNDLED_VERSION),
+      version: String(plugin.patch?.version || manifest.version || BUNDLED_VERSION),
       description: manifest.description || "",
       hosts,
       needsCode: true,
       // 停用只改展示与安装入口，采集代码保留：已添加的老用户继续能采，
       // 站点复活时把 status 去掉即可，不用重写适配器。
       status: manifest.status === "obsolete" ? "obsolete" : "active",
-      ...(manifest.status === "obsolete" ? { obsoleteReason: manifest.obsoleteReason, obsoleteSince: manifest.obsoleteSince } : {})
+      ...(manifest.status === "obsolete" ? { obsoleteReason: manifest.obsoleteReason, obsoleteSince: manifest.obsoleteSince } : {}),
+      ...(plugin.patch ? {
+        ...(plugin.patch.preset ? { preset: plugin.patch.preset } : {}),
+        ...(plugin.patch.modelAliases ? { modelAliases: plugin.patch.modelAliases } : {}),
+        ...(plugin.patch.priceMap ? { priceMap: plugin.patch.priceMap } : {})
+      } : {})
     };
   });
 }
@@ -158,7 +201,7 @@ function renderRegistrySnapshot(plugins) {
 }
 
 function renderRegistryJson(plugins) {
-  return `${JSON.stringify({ schemaVersion: 1, plugins: registryEntries(plugins) }, null, 2)}\n`;
+  return `${JSON.stringify({ schemaVersion: 1, extensionVersion: BUNDLED_VERSION, plugins: registryEntries(plugins) }, null, 2)}\n`;
 }
 function renderCatalog(plugins) {
   const imports = orderedPlugins(plugins).map(plugin => ({

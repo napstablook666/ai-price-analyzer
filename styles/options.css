@@ -239,6 +239,7 @@
 .registry-status { margin: 0; color: var(--text-2); font-size: 11px; }
 .registry-status[data-status="error"] { color: var(--danger); }
 .registry-status[data-status="ok"] { color: var(--ok); }
+.registry-status[data-status="warn"] { color: var(--warn); }
 .dev-plugin-panel { display: grid; gap: 8px; padding: 12px; border: 1px dashed var(--line-strong); border-radius: 8px; background: var(--surface-2); }
 .dev-plugin-panel[hidden] { display: none; }
 .dev-plugin-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }

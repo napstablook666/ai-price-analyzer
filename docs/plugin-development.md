@@ -96,6 +96,33 @@ npm test                  # 全部测试
 
 同域放两个插件时，两边都必须写 `paths`，否则构建直接报错。
 
+## 仓库数据补丁
+
+站点调价、换充值档位、补模型别名这类变化只是数据，不值得为它发一次版。仓库 `plugins.json` 里可以给内置插件挂一条补丁，扩展刷新仓库后当场生效，不用重新装。
+
+```json
+{
+  "id": "example",
+  "needsCode": true,
+  "version": "0.30.1",
+  "patch": {
+    "preset": { "rechargeRmb": 7.5 },
+    "modelAliases": [{ "alias": "gpt-4o", "canonicalId": "openai/gpt-4o" }],
+    "priceMap": "base-a"
+  }
+}
+```
+
+三条硬规矩，任何一条不满足整条拒绝，并在选项页「插件仓库」下方写明原因：
+
+- 只认 `patch` 里的 `preset`、`modelAliases`、`priceMap` 三个字段。出现 `request`、`responseFormat`、`mode`、`auth`、`adapter`、`kind`、`paths` 任何一个，说明它想改采集行为，直接拒。远端 JSON 不该决定请求打到哪、报文怎么解。
+- `version` 必须高于内置版本，否则不生效。补丁按版本重放，版本不涨就等于没改，也分不清到底生效过没有。
+- 单条补丁不超过 8000 字节。补丁是一次微调，超过这个量级说明该发版了。
+
+应用方式是浅合并：`preset` 与内置值合并，同名字段取补丁值；`modelAliases` 和 `priceMap` 整体替换，不做拼接。补丁不改插件原对象，运行时会重新构建一个 provider。
+
+声明式插件（`needsCode: false`）不走这条路，它由仓库索引整体注册，写 `patch` 无效。
+
 ## plugin.js
 
 只导出一个对象，其他一切由构建器补：

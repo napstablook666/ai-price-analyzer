@@ -162,6 +162,7 @@ export const OPTIONS_HTML_IDS = [
   "plugin-installed-list",
   "plugin-installed-search",
   "plugin-registry-list",
+  "plugin-registry-patches",
   "plugin-registry-refresh",
   "plugin-registry-search",
   "plugin-registry-status",

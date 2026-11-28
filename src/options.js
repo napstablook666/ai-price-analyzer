@@ -533,6 +533,26 @@ function updateRegistrySelection() {
   }
 }
 
+// 仓库补丁只改数值与别名。被拒的补丁必须显示原因，静默丢掉会让人以为改过了。
+function renderPatchStatus(registry) {
+  const node = $("#plugin-registry-patches");
+  if (!node) return;
+  const applied = registry?.patches?.applied?.length || 0;
+  const rejected = registry?.patches?.rejected || [];
+  if (!applied && !rejected.length) {
+    node.hidden = true;
+    node.dataset.status = "";
+    node.textContent = "";
+    return;
+  }
+  node.hidden = false;
+  node.dataset.status = rejected.length ? "warn" : "ok";
+  const head = `数据补丁生效 ${applied} 个`;
+  node.textContent = rejected.length
+    ? `${head}，被拒 ${rejected.length} 个：${rejected.map(item => `${item.id}（${item.reason}）`).join("；")}`
+    : head;
+}
+
 function renderPluginRegistry() {
   const registry = state.pluginWorkspace?.registry;
   const status = $("#plugin-registry-status");
@@ -546,6 +566,7 @@ function renderPluginRegistry() {
       status.textContent = fetchedAt ? `上次刷新：${fetchedAt}，共 ${registry.entries.length} 个插件` : "尚未拉取插件仓库";
     }
   }
+  renderPatchStatus(registry);
   const urlInput = $("#plugin-registry-url");
   if (urlInput && registry && !urlInput.value) urlInput.value = registry.url || "";
   const list = $("#plugin-registry-list");

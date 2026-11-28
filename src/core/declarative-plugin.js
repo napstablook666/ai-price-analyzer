@@ -14,6 +14,10 @@ export const PLUGIN_SOURCE_LABELS = { bundled: "内置", registry: "仓库", loc
 export const PLUGIN_SOURCE_ORDER = ["bundled", "registry", "local"];
 export const PLUGIN_DECLARATIVE_KIND = "declarative";
 
+// 补丁白名单：只放行数值与别名，改不了请求目标与解析方式。
+export const PATCHABLE_PATCH_FIELDS = Object.freeze(["preset", "modelAliases", "priceMap"]);
+export const FORBIDDEN_PATCH_FIELDS = Object.freeze(["request", "responseFormat", "mode", "auth", "adapter", "kind", "paths"]);
+
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const VERSION_PATTERN = /^\d+\.\d+(?:\.\d+)*(?:-[0-9A-Za-z.-]+)?$/;
 const HOST_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
@@ -71,7 +75,7 @@ function stringMap(value, field, { maxKeys = 16 } = {}) {
 
 // 价格映射声明：仓库下发的 JSON 要过一遍白名单形状，不许夹带函数或大对象。
 // 字符串形式是「用哪个内置 base」，对象形式是「base + 覆盖」，都被 price-map/index.js 解析。
-function normalizePriceMap(raw, id) {
+export function normalizePriceMap(raw, id) {
   if (raw === undefined || raw === null) return null;
   if (typeof raw === "string") return text(raw, "priceMap", { max: 64 });
   if (typeof raw !== "object" || Array.isArray(raw)) fail(`插件 ${id} 的 priceMap 必须是 base 名或对象`);
@@ -79,7 +83,7 @@ function normalizePriceMap(raw, id) {
   if (serialized.length > 8000) fail(`插件 ${id} 的 priceMap 过大（上限 8000 字节）`);
   return JSON.parse(serialized);
 }
-function normalizePreset(raw) {
+export function normalizePreset(raw) {
   if (raw === undefined || raw === null) return null;
   if (typeof raw !== "object" || Array.isArray(raw)) fail("插件字段 preset 必须是对象");
   const preset = {};
@@ -155,7 +159,7 @@ function normalizePrepare(raw) {
   return Object.keys(prepare).length ? prepare : null;
 }
 
-function normalizeAliases(raw) {
+export function normalizeAliases(raw) {
   if (raw === undefined || raw === null) return [];
   if (!Array.isArray(raw)) fail("插件字段 modelAliases 必须是数组");
   return raw.map((item) => {
@@ -260,10 +264,18 @@ export function normalizeRegistryPayload(payload) {
     try {
       if (!ID_PATTERN.test(id)) fail(`插件 id 不合法：${id || "(空)"}`);
       if (seen.has(id)) fail(`插件 id 重复：${id}`);
-      const version = String(item?.version || "").trim();
+      // 版本缺省时回落到顶层 extensionVersion：旧快照没有插件级版本，仍要能解析。
+      const version = String(item?.version || payload?.extensionVersion || "").trim();
       if (!VERSION_PATTERN.test(version)) fail(`插件 ${id} 的版本号不合法：${version || "(空)"}`);
       seen.add(id);
       if (item?.needsCode === true) {
+        // 内置插件只接受数据补丁：带任何改变采集行为的字段，整条拒掉。
+        const forbidden = FORBIDDEN_PATCH_FIELDS.filter(field => item[field] !== undefined);
+        if (forbidden.length) fail(`补丁不能改变采集行为：${forbidden.join("、")}`);
+        const patch = {};
+        for (const field of PATCHABLE_PATCH_FIELDS) {
+          if (item[field] !== undefined) patch[field] = item[field];
+        }
         entries.push({
           id,
           name: String(item.name || id).trim(),
@@ -271,7 +283,8 @@ export function normalizeRegistryPayload(payload) {
           description: String(item.description || "").trim(),
           hosts: Array.isArray(item.hosts) ? item.hosts.map(value => String(value || "").toLowerCase()).filter(Boolean) : [],
           needsCode: true,
-          spec: null
+          spec: null,
+          patch: Object.keys(patch).length ? patch : null
         });
         continue;
       }

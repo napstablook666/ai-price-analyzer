@@ -1,7 +1,20 @@
 import { providerById, providerForStation, registerSiteProvider, resetProviderRegistry, retainSiteProviders, unregisterSiteProvider } from "../core/provider-registry.js";
 import { providerFromSpec } from "../core/declarative-plugin.js";
+import { applyPluginPatch } from "../core/plugin-patch.js";
 import { SITE_PLUGIN_CATALOG, sitePluginById } from "./catalog.js";
 import { activeSitePluginForStation } from "./activation.js";
+
+// 仓库补丁表：内置插件加载时套上，id -> { version, preset?, modelAliases?, priceMap? }。
+// 刷新仓库时整体替换，插件按需重新加载。
+let pluginPatches = new Map();
+
+export function setPluginPatches(patches) {
+  pluginPatches = patches instanceof Map ? patches : new Map();
+  // 已经注册过的 provider 要重新按新补丁构建：补丁生效不需要重开扩展。
+  for (const id of [...pluginPatches.keys()]) {
+    if (providerById(id)) unregisterSiteProvider(id);
+  }
+}
 
 export async function loadSitePlugin(id) {
   const registered = providerById(id);
@@ -10,7 +23,7 @@ export async function loadSitePlugin(id) {
   if (!descriptor) throw new Error(`未知站点插件：${id}`);
   const module = descriptor.load();
   if (module.sitePlugin?.id !== id) throw new Error(`站点插件身份不匹配：${id}`);
-  return registerSiteProvider(module.sitePlugin);
+  return registerSiteProvider(applyPluginPatch(module.sitePlugin, pluginPatches.get(id)));
 }
 
 export async function loadSitePlugins(ids) {
@@ -52,4 +65,5 @@ export function loadedSitePluginIds() {
 
 export function resetSitePluginLoader() {
   resetProviderRegistry();
+  pluginPatches = new Map();
 }
