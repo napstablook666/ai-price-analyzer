@@ -39,6 +39,16 @@ export function parsePageInput(raw, pageCount) {
   return Math.min(Math.max(1, target), total) - 1;
 }
 
+// 防抖：连续触发时只在停顿超过 wait 毫秒后执行最后一次，用于搜索输入这类
+// 每次击键都会触发全量重算的入口。
+export function debounce(fn, wait) {
+  let timer = 0;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), wait);
+  };
+}
+
 export function paginateRows(rows, page, pageSize) {
   const size = Math.max(1, Math.trunc(Number(pageSize)) || 1);
   const pageCount = Math.ceil(rows.length / size);

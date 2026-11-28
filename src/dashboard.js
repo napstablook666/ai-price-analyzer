@@ -1,7 +1,7 @@
 import { buildStationIndexes, flattenComparisonRows, mixLabel } from "./core/pricing.js";
 import { dashboardPriceLines, formatSourcePrice, priceEntryTone } from "./dashboard-pricing.js";
 import { callService, escapeHtml, formatMoney, formatRefreshSummary, hydrateIcons, icon, onRefreshProgress, toast } from "./shared/ui.js";
-import { buildMonthlyCostRankings, createDashboardIndex, createDashboardRowsCache, deltaTone, emptyStateCopy, matchesModelQueries, monthlyCostBarWidth, monthlyCostRankingFor, modeSwitchFilters, paginateRows, parsePageInput, pendingSitePlugins, rowBandClasses } from "./dashboard-index.js";
+import { buildMonthlyCostRankings, createDashboardIndex, createDashboardRowsCache, deltaTone, emptyStateCopy, matchesModelQueries, monthlyCostBarWidth, monthlyCostRankingFor, modeSwitchFilters, paginateRows, parsePageInput, debounce, pendingSitePlugins, rowBandClasses } from "./dashboard-index.js";
 import { initCardCollapse } from "./shared/collapse.js";
 import { initTopMenu } from "./shared/menu.js";
 import { STATION_CATEGORY_LABELS } from "./shared/schema.js";
@@ -1291,7 +1291,13 @@ document.querySelectorAll("[data-comparison-mode]").forEach(button => {
 
 
 
-$("#search").addEventListener("input", event => { state.filters.search = event.target.value; renderRows(); });
+// 搜索框每次击键都会改筛选键、触发 1 万+条报价的全量过滤排序，防抖 200ms，
+// 停顿后才重算；输入框本身即时回显，不受影响。
+const applySearchFilter = debounce(value => {
+  state.filters.search = value;
+  renderRows();
+}, 200);
+$("#search").addEventListener("input", event => applySearchFilter(event.target.value));
 document.addEventListener("change", event => {
   const station = event.target.closest("input[data-station-filter]");
   if (station) {

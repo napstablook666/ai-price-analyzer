@@ -11,7 +11,7 @@ import { AIAPI_EFFECTIVE_PRICE_FIELDS, AIAPI_GROUP_PRICE_FIELDS, AIAPI_PRICE_KEY
 import { buildStationRequest, resolveStationCollection } from "../src/core/request-strategy.js";
 import { addRecommendationStatus, buildComparisonRows, currencyToRmb, filterComparisonsByMode, getProxyPriceQuote, getProxyPrices, summarizeComparisons, workloadCost } from "../src/core/pricing.js";
 import { getPartialDiagnostics } from "../src/core/partial-diagnostics.js";
-import { createDashboardIndex, emptyStateCopy, matchesModelQueries, modeSwitchFilters, paginateRows, parsePageInput, pendingSitePlugins, rowBandClasses } from "../src/dashboard-index.js";
+import { createDashboardIndex, emptyStateCopy, matchesModelQueries, modeSwitchFilters, paginateRows, parsePageInput, debounce, pendingSitePlugins, rowBandClasses } from "../src/dashboard-index.js";
 import { dashboardPriceLines, formatSourcePrice } from "../src/dashboard-pricing.js";
 import { buildModelMatchIndex, matchModel, matchModelWithOverrides, matchOne } from "../src/core/matching.js";
 import { canonicalKey, resolveCanonicalModel } from "../src/core/canonical.js";
@@ -4507,6 +4507,19 @@ test("page jump input accepts typed pages and clamps them into range", () => {
   assert.equal(parsePageInput("abc", 59), null);
   assert.equal(parsePageInput(null, 59), null);
   assert.equal(parsePageInput("5", 0), 0);
+});
+test("debounce coalesces bursts and runs only the last call after the wait", async () => {
+  const seen = [];
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const run = debounce(value => seen.push(value), 30);
+  run("a");
+  run("b");
+  run("c");
+  assert.deepEqual(seen, []);
+  await sleep(10);
+  assert.deepEqual(seen, []);
+  await sleep(50);
+  assert.deepEqual(seen, ["c"]);
 });
 
 test("reads the newest usable snapshot per station and keeps station reads indexed", async () => {
