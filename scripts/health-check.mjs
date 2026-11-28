@@ -24,6 +24,7 @@ const OUT_DIR = path.join(ROOT, "out", "health");
 const LAST_RUN_FILE = path.join(OUT_DIR, "last-run.json");
 const STATE_FILE = path.join(OUT_DIR, "state.json");
 const STATUS_FILE = path.join(OUT_DIR, "status.md");
+const RETIRE_FILE = path.join(OUT_DIR, "retire-proposal.json");
 
 const BASELINE_SCHEMA = 1;
 const SHRINK_RATIO = 0.7;      // 模型数跌破基线的 70% 视作目录收缩
@@ -348,6 +349,23 @@ export function exitCodeForHealth(counts) {
   return 0;
 }
 
+// 退役提案：连续三期没恢复的站，按 manifest 的 obsolete 字段给出补丁内容。
+// 只写提案不动 manifest —— 落库要人工跑 health:retire --write 并提交，
+// 这样「摘站」永远有人看过原因，也能一眼看出是哪一期判的。
+export function proposeRetirements(items, state = {}) {
+  const names = new Map(items.map(item => [item.id, item.name || item.id]));
+  return Object.entries(state.plugins || {})
+    .filter(([, record]) => record?.level === "obsolete")
+    .map(([id, record]) => ({
+      id,
+      name: names.get(id) || id,
+      klass: record.klass,
+      since: new Date(record.since || Date.now()).toISOString().slice(0, 10),
+      reason: `站点体检连续三期判为「${CLASS_LABELS[record.klass] || record.klass}」且未恢复，公开接口已不可用；如站点恢复，去掉 status 即可重新上架。`
+    }))
+    .sort((left, right) => left.id.localeCompare(right.id));
+}
+
 function parseArgs(args) {
   const value = flag => {
     const index = args.indexOf(flag);
@@ -359,6 +377,7 @@ function parseArgs(args) {
     statePath: value("--state") || STATE_FILE,
     lastRunPath: value("--last-run") || LAST_RUN_FILE,
     statusPath: value("--status") || STATUS_FILE,
+    retirePath: value("--retire") || RETIRE_FILE,
     only: value("--only"),
     concurrency: Number(value("--concurrency")) || undefined,
     updateBaseline: args.includes("--update-baseline"),
@@ -479,6 +498,13 @@ export async function main(args = process.argv.slice(2)) {
   const status = renderStatus({ items, counts, generatedAt, previousLevels });
   mkdirSync(path.dirname(options.statusPath), { recursive: true });
   writeFileSync(options.statusPath, status);
+
+  // 退役提案跟着每轮跑，但只在有站真的到 obsolete 时才写出来。
+  const retirements = proposeRetirements(items, state);
+  writeJson(options.retirePath, { generatedAt, proposals: retirements });
+  if (retirements.length && !options.quiet) {
+    console.log(`退役提案 ${retirements.length} 条：${retirements.map(item => item.id).join(", ")}（跑 npm run health:retire -- --write 落库）`);
+  }
 
   if (options.jsonPath) {
     writeJson(path.resolve(process.cwd(), options.jsonPath), { generatedAt, audit, environment, counts, items });

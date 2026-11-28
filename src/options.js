@@ -323,6 +323,7 @@ function registryEntryBadges(entry) {
   return [
     entry.needsCode && !entry.builtin ? `<span class="station-badge is-warning">需更新扩展</span>` : "",
     entry.installed ? `<span class="plugin-source-badge is-registry">已安装</span>` : "",
+    entry.status === "obsolete" ? `<span class="station-badge is-warning" title="${escapeHtml(entry.obsoleteReason || "")}">已停用</span>` : "",
     entry.updateAvailable ? `<span class="station-badge is-warning">有更新</span>` : ""
   ].filter(Boolean).join("");
 }
@@ -377,6 +378,8 @@ function registryDetail(entry) {
     rows: [
       ["插件 id", entry.id],
       ["版本", entry.installed ? `${entry.version}（已装 v${entry.installedVersion || entry.version}）` : entry.version],
+      ["停用", entry.status === "obsolete" ? `已停用（${entry.obsoleteSince || "日期未记录"}）` : ""],
+      ["停用原因", entry.status === "obsolete" ? entry.obsoleteReason || "" : ""],
       ["域名", (entry.hosts || []).join(" / ")],
       ["采集方式", PLUGIN_MODE_LABELS[details.mode] || ""],
       ["认证", details.authLabel || ""],
@@ -400,6 +403,11 @@ function registryMatchesQuery(entry, query) {
 }
 
 function registryMatchesFilter(entry, filter = state.registryFilter) {
+  const obsolete = entry.status === "obsolete";
+  if (filter === "obsolete") return obsolete;
+  // 已停用的插件不进默认列表：装了也采不到数据。已添加的老用户不受影响，
+  // 他们在「已安装」里仍能看到，采集照常。
+  if (obsolete && !entry.installed) return false;
   if (filter === "available") return !entry.installed;
   if (filter === "installed") return Boolean(entry.installed);
   if (filter === "update") return Boolean(entry.updateAvailable);

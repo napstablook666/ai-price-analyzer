@@ -73,6 +73,26 @@ npm test                  # 全部测试
 | `addable` | 否 | `false` 表示不显示「添加」，只能按具体地址添加 |
 | `kind` | 否 | `price`（默认，目前只有这一种取值） |
 | `description` | 否 | 首页的一行说明 |
+| `status` | 否 | `active`（默认）或 `obsolete`（站点已停用） |
+| `obsoleteReason` | 停用时必填 | 8 到 240 字说明为什么停，会显示在插件商店的详情里 |
+| `obsoleteSince` | 停用时必填 | `YYYY-MM-DD`，停用生效日期 |
+
+
+### 停用一个站点
+
+站点关停后不要直接删目录，先标 `status: "obsolete"`：
+
+```json
+{
+  "status": "obsolete",
+  "obsoleteReason": "站点 2026-03 起公开接口全部 404，域名已停止解析",
+  "obsoleteSince": "2026-03-20"
+}
+```
+
+停用只影响展示与安装入口：插件商店默认列表不再出现它，已添加的老用户照常采集（站点复活时把 `status` 去掉即可，不用重写适配器）。停用满三个月仍无恢复迹象，再删目录。
+
+谁该停用不用人盯：`npm run health:check` 连续三期判失败会把站点记成「疑似停用」，`out/health/retire-proposal.json` 给出提案，核对后 `npm run health:retire -- --write` 落库，再跑 `npm run plugins:build` 提交 `plugins/`。
 
 同域放两个插件时，两边都必须写 `paths`，否则构建直接报错。
 

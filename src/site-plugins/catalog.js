@@ -117,6 +117,9 @@ const entry = (id, name, host, mode, load, options = {}) => ({
   kind: "bundled",
   source: "bundled",
   description: options.description || "内置站点适配器",
+  status: options.status || "active",
+  obsoleteReason: options.obsoleteReason || "",
+  obsoleteSince: options.obsoleteSince || "",
   load
 });
 

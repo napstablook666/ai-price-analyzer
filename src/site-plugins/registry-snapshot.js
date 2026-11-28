@@ -6,310 +6,340 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
     {
       "id": "sevenai",
       "name": "SevenAI",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开模型广场，直连采集",
       "hosts": [
         "sevenai.moe"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "tokenflux",
       "name": "TokenFlux",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开定价 API，直连采集",
       "hosts": [
         "tokenflux.cloud"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "windhub",
       "name": "WindHub",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公益站公开价格接口",
       "hosts": [
         "windhub.cc"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "centos",
       "name": "ai.centos.hk",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开定价 API，直连采集",
       "hosts": [
         "ai.centos.hk"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "true-sota",
       "name": "TrueSOTA",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开模型价格 API",
       "hosts": [
         "true-sota.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "sidrune",
       "name": "Sidrune",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开模型广场，支持汇率配置",
       "hosts": [
         "sidrune.ai"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "nodeai",
       "name": "NodeAI",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开模型广场，直连采集",
       "hosts": [
         "nodeai.cc"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "killai",
       "name": "KillAI",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "New API 价格，支持会话刷新",
       "hosts": [
         "api.killai.cc"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "fuck-everyone",
       "name": "fuck-everyone.com",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开模型广场，直连采集",
       "hosts": [
         "fuck-everyone.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "cun",
       "name": "CUN.AI",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "复用登录态读取价格 API",
       "hosts": [
         "cun.ai"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "soleapi",
       "name": "SoleAPI",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开模型价格接口直接采，按 Credits 计价（1 Credit = ¥1）",
       "hosts": [
         "soleapi.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "dddai",
       "name": "dddai.dev",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开模型价格 API",
       "hosts": [
         "dddai.dev"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "liuguang",
       "name": "liuguang.ai",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开模型价格 API",
       "hosts": [
         "liuguang.ai"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "public-pricing",
       "name": "公开价格 API",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "通用公开价格适配，按站点地址添加",
       "hosts": [
         "nomissapi.com",
         "yorhamc.com",
         "token123.cfd"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "hepingan",
       "name": "hepingan.top",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "复用浏览器登录态，过期自动续期",
       "hosts": [
         "api.hepingan.top"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "all-in-one",
       "name": "all-in-one.icu",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "租户模型价格，页面会话采集",
       "hosts": [
         "all-in-one.icu"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "aiapi",
       "name": "AIAPI",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "模型目录与价格，页面会话采集",
       "hosts": [
         "cn.aiapi.bot"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "fastaitoken",
       "name": "fastaitoken.com",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "读取当前账号的可用渠道",
       "hosts": [
         "fastaitoken.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "nexavlinks",
       "name": "NexaVlinks",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "读取当前账号的模型渠道",
       "hosts": [
         "nexavlinks.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "cheaprouter",
       "name": "CheapRouter",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开模型价格 API",
       "hosts": [
         "cheaprouter.cc"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "jiji",
       "name": "吉吉模型市场",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "模型市场接口要登录态，插件用你浏览器里的吉吉登录 token 直连采集",
       "hosts": [
         "jiji.cc"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "maolaoapi",
       "name": "maolaoapi.com",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开定价 API，直连采集；充值 1.03 元/额度，200/500/1000 档另有折扣",
       "hosts": [
         "maolaoapi.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "stellaisle",
       "name": "飓星API",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开接口直连采集：/api/pricing 给 94 个模型的基准价，/api/group-plaza 给分组与倍率，按分组展开报价",
       "hosts": [
         "token.stellaisle.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "relayrouter",
       "name": "RelayRouter",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开定价 API，直连采集；充值 1 元 = 1 美元额度，面值越大折扣越多（最高 7.5%）",
       "hosts": [
         "www.relayrouter.app",
         "relayrouter.app"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "stellaisle-carpool",
       "name": "飓星API 拼车",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "登录后读 /api/carpool-market 的座位清单，用座位价除以期间额度当折扣，折算站内模型价",
       "hosts": [
         "token.stellaisle.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "newcodex",
       "name": "NewCodex",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开 /api/pricing 直连采集，69 个模型 11 个分组；充值 1 元 = 1 美元额度，单笔 ¥100/200/500/1000 另赠 10%/20%/40%/50%",
       "hosts": [
         "newcodex.cn",
         "www.newcodex.cn"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "allrouter",
       "name": "AllRouter",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开 /api/pricing 直连采集，52 个在售模型、102 条模型分组；分组倍率公开（default 0.75、deepseek 0.4、gpt 0.053 等），倍率 1 = $2/百万 token，37 个模型走分段或分时表达式；充值 1 元 = 1 美元额度",
       "hosts": [
         "allrouter.cc",
         "www.allrouter.cc"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "xingya",
       "name": "星芽API",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开 /api/pricing 直连采集，83 个模型 13 个分组；充值 1 元 = 100 芽点 = 1 美元额度，无阶梯赠送",
       "hosts": [
         "xingya.site",
         "xingya.space"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "openlux",
       "name": "OpenLux",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开定价接口直连采集，322 个模型覆盖按 token 与按次；1 美元 = 1 美元额度，面值越大越便宜（最高 7.5%）",
       "hosts": [
         "www.openlux.ai",
         "openlux.ai"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "91token",
       "name": "91Token",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "匿名采集文本与图片报价，保留分组和长度档；充值报价已核实 1:1，无自助阶梯折扣，第三方收银台实付未验证；复杂视频暂不折算",
       "hosts": [
         "91token.com",
         "www.91token.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "spiderai",
@@ -319,17 +349,19 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "spiderai.fun"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "poloai",
       "name": "PoloAPI",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "匿名模型广场报价；支持分组、token/缓存、长度档与按次；登录已核实充值1:1和等额快捷金额",
       "hosts": [
         "poloai.top"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "leaflow",
@@ -339,118 +371,129 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "01a1fe61-12f8-7a6f-9b6f-8e6ffadd40aa.leaflow.net"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "juziai",
       "name": "橘子API",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开 /api/pricing 直连采集，173 个模型；充值档位与待支付金额已核验，未验证到账比例",
       "hosts": [
         "api.juziai.cc"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "ooioo",
       "name": "ooioo",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "匿名 /api/pricing 直连采集，37 个模型、7 个分组；全按 token 计费，USD 报价；充值比例按公开文档记 1:1，档位未登录核验",
       "hosts": [
         "ooioo.work",
         "oo1oo.work",
         "00i00.work"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "eapi",
       "name": "E-API",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "匿名模型广场报价；per_token 按折后美元/百万、fixed 按张计；充值 ¥7 = $1 额度（登录态 offers 取证）",
       "hosts": [
         "eapi.site"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "moonup",
       "name": "MoonUp",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "订阅制 API 转换平台，公开模型广场直连采集",
       "hosts": [
         "moonup.dev"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "velamost",
       "name": "VelaMost",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开 /api/pricing 直连采集，92 个模型；分组倍率报文内自带，美元计价；充值比例需登录未验证",
       "hosts": [
         "velamost.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "kelaode",
       "name": "克劳德 APi",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "模型广场要求登录，复用浏览器登录态，token 过期自动续期",
       "hosts": [
         "api.kelaode.si"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "0ait",
       "name": "0AIT 中转站",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开定价接口直连采集，72 个模型 37 个分组（倍率 0.15 ~ 2.0 以上（25 档））；充值 1 美元额度 = ¥7.3",
       "hosts": [
         "0ait.com",
         "www.0ait.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "4zapi",
       "name": "4Z API",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开定价接口直连采集，323 个模型 80 个分组（倍率 0.040447 ~ 1.1（41 档））；充值 1 美元额度 = ¥6.68752",
       "hosts": [
         "4zapi.com",
         "www.4zapi.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "coderelay",
       "name": "CodeRelay",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开定价接口直连采集，54 个模型 16 个分组（倍率 0.06 ~ 1.5）；充值 1 元 = 1 美元额度",
       "hosts": [
         "coderelay.cn",
         "www.coderelay.cn"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "corecode",
       "name": "CoreCode",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开定价接口直连采集，28 个模型 7 个分组（倍率 0.5 ~ 2.05）；充值 1 美元额度 = ¥6.8",
       "hosts": [
         "corecode.live",
         "www.corecode.live"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "kuaipao",
       "name": "快跑AI",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开定价接口直连采集，123 个模型 19 个分组（倍率 0.2 ~ 15.3）；充值 1 美元额度 = ¥0.4",
       "hosts": [
         "kuaipao.ai",
@@ -458,12 +501,13 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
         "www.kuaipao.ai",
         "www.kuaipao.pro"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "packycode",
       "name": "packycode",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开定价接口直连采集，78 个模型 25 个分组（倍率 0.3 ~ 7）；充值 1 美元额度 = ¥7",
       "hosts": [
         "packycode.com",
@@ -471,51 +515,56 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
         "www.packycode.com",
         "www.packyapi.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "pqh",
       "name": "PQH 中转站",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开定价接口直连采集，108 个模型 53 个分组（倍率 0.12 ~ 2.6（25 档））；充值 1 美元额度 = ¥7.3",
       "hosts": [
         "pqh.ai",
         "www.pqh.ai"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "undying",
       "name": "Undy API",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开定价接口直连采集，88 个模型 75 个分组（倍率 0.37 ~ 11（40 档））；充值 1 美元额度 = ¥7.3",
       "hosts": [
         "undyapi.com",
         "www.undyapi.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "xkrelay",
       "name": "深空API",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开定价接口直连采集，71 个模型 26 个分组（倍率 0.08 ~ 1.5（16 档））；充值 1 元 = 1 美元额度",
       "hosts": [
         "xkrelay.com",
         "www.xkrelay.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "zerocat",
       "name": "ZeroCat",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开定价接口直连采集，67 个模型 11 个分组（倍率 0.04 ~ 1.5）；充值 1 元 = 1 美元额度",
       "hosts": [
         "zero.cat",
         "www.zero.cat"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "axis",
@@ -525,7 +574,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "api.axis.fan"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "crab",
@@ -535,7 +585,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "crab-ai.net"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "initapi",
@@ -545,7 +596,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "initapi.ai"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "abuapi",
@@ -555,7 +607,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "www.abuai.chat"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "yescode",
@@ -565,7 +618,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "co.yes.vg"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "rightcode",
@@ -575,27 +629,30 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "rightapi.io"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "man8out",
       "name": "Man8Out",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开渠道目录，直连采集",
       "hosts": [
         "ai.man8out.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "openrouter",
       "name": "OpenRouter",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "官方聚合站，匿名 /api/v1/models 直连全量价目",
       "hosts": [
         "openrouter.ai"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "xycai",
@@ -608,7 +665,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
         "xyc.ai",
         "www.xyc.ai"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "foxapi",
@@ -619,7 +677,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
         "foxapi.chat",
         "www.foxapi.chat"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "kaopuapi",
@@ -629,7 +688,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "api.kaopuapi.xyz"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "tccxy",
@@ -639,7 +699,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "api.tccxy.top"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "teamapi",
@@ -649,7 +710,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "teamapi.chat"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "1xm",
@@ -661,7 +723,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
         "www.1xm.ai",
         "api.1xm.ai"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "linktoagi",
@@ -671,7 +734,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "api.linktoagi.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "daidaishou",
@@ -681,7 +745,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "api.daidaishou.xyz"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "fengying",
@@ -691,7 +756,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "api.fengying.xin"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "vbcoding",
@@ -701,7 +767,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "new.vbcoding.cc"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "qianxing",
@@ -712,7 +779,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
         "qianxing.pro",
         "fast.qianxing.pro"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "yunxuai",
@@ -722,7 +790,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "api.yunxuai.cc"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "apiaqi",
@@ -732,7 +801,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "api2.apiaqi.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "agentgate",
@@ -742,7 +812,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "agentgate.cc"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "astrgate",
@@ -752,7 +823,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "astra.astrgate.net"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "viola",
@@ -763,7 +835,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
         "api.viola-api.top",
         "viola-api.top"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "axisapi",
@@ -773,7 +846,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "axisapi.cn"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "boreara",
@@ -783,7 +857,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "api.boreara.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "tokenmarket",
@@ -793,7 +868,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "tokenmarket.cheap"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "xcode",
@@ -803,7 +879,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "xcode.best"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "fuelapi",
@@ -813,7 +890,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "fuelapi.top"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "novaflow",
@@ -823,7 +901,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "ycnovaflow.vip"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "hyperroute",
@@ -833,7 +912,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "hyperroute.cc"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "jetapi",
@@ -843,7 +923,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "api.jetapi.icu"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "dstopology",
@@ -853,7 +934,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "api.dstopology.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "yuki",
@@ -864,7 +946,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
         "yukiapi.com",
         "www.yukiapi.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "sccx",
@@ -875,7 +958,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
         "sccx.cc",
         "www.sccx.cc"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "deadlion",
@@ -885,7 +969,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "ai.deadlion.cn"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "yuedian",
@@ -896,7 +981,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
         "mxwq.net",
         "www.mxwq.net"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "orcax",
@@ -906,7 +992,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "orcax.net"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "shenlong",
@@ -917,7 +1004,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
         "shenlongapi.com",
         "www.shenlongapi.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "tonkic",
@@ -928,7 +1016,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
         "tonkicapi.xyz",
         "www.tonkicapi.xyz"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "moya",
@@ -938,18 +1027,20 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "moyaspace.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "hhapi",
       "name": "HHapi",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开 /api/pricing 直连采集，59 个在售模型、27 个分组（倍率 0.06~10），187 行（177 条 token、10 条按张）、6 条表达式解析不出进未决，倍率 1 = $2/百万 token，充值 ¥1 = 1 美元额度",
       "hosts": [
         "hhapi.xyz",
         "www.hhapi.xyz"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "bitwiseplus",
@@ -959,58 +1050,64 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "bitwiseplus.cc"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "metr4ai",
       "name": "Akari AI 中转站",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开 /api/pricing 直连采集，26 个在售模型、7 个分组（倍率 0.08~1.5），58 行（全 token）、1 条表达式解析不出进未决，倍率 1 = $2/百万 token，充值 ¥1 = 1 美元额度",
       "hosts": [
         "metr4ai.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "ifalso",
       "name": "轻盈科技",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开 /api/pricing 直连采集，39 个在售模型、14 个分组（倍率 0.3~7），46 行（36 条 token、5 条按秒、5 条按张）、4 条表达式解析不出进未决，倍率 1 = $2/百万 token，充值 ¥1 = 1 美元额度",
       "hosts": [
         "api.ifalso.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "tokvi",
       "name": "tokvi",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开 /api/pricing 直连采集，25 个在售模型、32 个分组（倍率 全 1），48 行（34 条 token、2 条按张、12 条按秒）、4 条表达式解析不出进未决，倍率 1 = $2/百万 token，充值 ¥7.3 = 1 美元额度",
       "hosts": [
         "tokvi.net"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "fastmodel",
       "name": "Fast Model",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开 /api/pricing 直连采集，46 个在售模型、1 个分组（倍率 1），31 行（21 条 token、10 条按张/按次）、15 条表达式解析不出进未决，倍率 1 = $2/百万 token，充值 ¥7.3 = 1 美元额度",
       "hosts": [
         "fastmodel.top"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "puoai",
       "name": "PuoAI",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开 /api/pricing 直连采集，28 个在售模型、1 个分组（倍率 1），25 行（19 条 token、6 条按张）、3 条表达式解析不出进未决，倍率 1 = $2/百万 token，充值 ¥1 = 1 美元额度",
       "hosts": [
         "puoai.com",
         "www.puoai.com"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "tokenjoy",
@@ -1021,7 +1118,8 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
         "tokenjoy.org",
         "www.tokenjoy.org"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "su8",
@@ -1032,41 +1130,45 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
         "www.su8.codes",
         "su8.codes"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "sucloud",
       "name": "SuCloud",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开 /api/pricing 直连采集，319 个模型 83 个分组（报文与 RelayRouter 同源）；充值 1 元 = 1 美元额度，面值越大越便宜（最高 7.5% 折扣）",
       "hosts": [
         "sucloud.vip",
         "www.sucloud.vip"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "relayo",
       "name": "Relayo",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "公开 /api/pricing 直连采集，30 个模型（人民币每百万直价，非倍率制）；1 元 = 1 元额度，支付宝 / 微信，自定义充值满 50 起",
       "hosts": [
         "acombcom.cn",
         "www.acombcom.cn"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     },
     {
       "id": "clawcn",
       "name": "ClawCn-API",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "description": "价目表要登录（/api/pricing 401），用站点自己的 cookie 换 access_token 后采集；47 个模型 10 个可用分组，1 元 = 1 美元额度",
       "hosts": [
         "claw-cn.org",
         "www.claw-cn.org",
         "api.claw-cn.org"
       ],
-      "needsCode": true
+      "needsCode": true,
+      "status": "active"
     }
   ]
 };

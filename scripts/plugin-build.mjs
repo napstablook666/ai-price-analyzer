@@ -31,8 +31,30 @@ const SITE_LOGOS_FILE = path.join(ROOT, "src", "shared", "site-logos.js");
 const SITE_ICON_PATTERN = /^icon\.(svg|png|webp|jpe?g|ico)$/i;
 const BUNDLED_VERSION = String(readJson(path.join(ROOT, "manifest.json")).version || "0.0.0");
 
-const MANIFEST_KEYS = ["id", "name", "version", "host", "hosts", "paths", "mode", "category", "kind", "addable", "description", "order"];
-
+const MANIFEST_KEYS = ["id", "name", "version", "host", "hosts", "paths", "mode", "category", "kind", "addable", "description", "order", "status", "obsoleteReason", "obsoleteSince"];
+// 停用状态要能自证：为什么停、什么时候停的，写不清就不许标。
+// 摘站会直接改变安装列表，manifest 是唯一需要人读的那份说明。
+export function validatePluginStatus(plugin) {
+  const status = plugin.manifest.status ?? "active";
+  if (!["active", "obsolete"].includes(status)) {
+    throw new Error(`plugins/${plugin.id}/manifest.json 的 status 只能是 active 或 obsolete：${status}`);
+  }
+  if (status !== "obsolete") {
+    if (plugin.manifest.obsoleteReason !== undefined || plugin.manifest.obsoleteSince !== undefined) {
+      throw new Error(`plugins/${plugin.id} 没标 obsolete，却带了 obsoleteReason / obsoleteSince`);
+    }
+    return;
+  }
+  const reason = String(plugin.manifest.obsoleteReason ?? "").trim();
+  if (reason.length < 8 || reason.length > 240) {
+    throw new Error(`plugins/${plugin.id} 标了 obsolete，obsoleteReason 必须是 8 到 240 字的说明`);
+  }
+  const since = String(plugin.manifest.obsoleteSince ?? "");
+  const date = new Date(`${since}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(since) || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== since) {
+    throw new Error(`plugins/${plugin.id} 标了 obsolete，obsoleteSince 必须是合法日期 YYYY-MM-DD：${since}`);
+  }
+}
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
@@ -120,7 +142,11 @@ function registryEntries(plugins) {
       version: String(manifest.version || BUNDLED_VERSION),
       description: manifest.description || "",
       hosts,
-      needsCode: true
+      needsCode: true,
+      // 停用只改展示与安装入口，采集代码保留：已添加的老用户继续能采，
+      // 站点复活时把 status 去掉即可，不用重写适配器。
+      status: manifest.status === "obsolete" ? "obsolete" : "active",
+      ...(manifest.status === "obsolete" ? { obsoleteReason: manifest.obsoleteReason, obsoleteSince: manifest.obsoleteSince } : {})
     };
   });
 }
@@ -152,6 +178,9 @@ function renderCatalog(plugins) {
     if (manifest.category && manifest.category !== "paid") options.push(`category: ${JSON.stringify(manifest.category)}`);
     if (manifest.addable === false) options.push("addable: false");
     if (manifest.description) options.push(`description: ${JSON.stringify(manifest.description)}`);
+    if (manifest.status === "obsolete") {
+      options.push(`status: "obsolete"`, `obsoleteReason: ${JSON.stringify(manifest.obsoleteReason)}`, `obsoleteSince: ${JSON.stringify(manifest.obsoleteSince)}`);
+    }
     const tail = options.length ? `, { ${options.join(", ")} }` : "";
     return `  entry(${JSON.stringify(manifest.id)}, ${JSON.stringify(manifest.name || manifest.id)}, ${JSON.stringify(manifest.host)}, ${JSON.stringify(manifest.mode || "direct")}, () => ({ sitePlugin: ${local} })${tail})`;
   });
@@ -168,6 +197,9 @@ function renderCatalog(plugins) {
   kind: "bundled",
   source: "bundled",
   description: options.description || "内置站点适配器",
+  status: options.status || "active",
+  obsoleteReason: options.obsoleteReason || "",
+  obsoleteSince: options.obsoleteSince || "",
   load
 });
 
@@ -218,6 +250,7 @@ function build() {
     for (const key of Object.keys(plugin.manifest)) {
       if (!MANIFEST_KEYS.includes(key)) throw new Error(`plugins/${plugin.id}/manifest.json 有未知字段：${key}`);
     }
+    validatePluginStatus(plugin);
     if (seen.has(plugin.manifest.host)) {
       // 同域多插件只能靠 paths 区分，允许，但要求都声明 paths
       const others = plugins.filter(item => item.manifest.host === plugin.manifest.host && item !== plugin);

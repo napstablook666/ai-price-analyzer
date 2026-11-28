@@ -343,6 +343,9 @@ export function normalizeRegistryState(input = {}) {
         description: String(entry.description || ""),
         hosts: Array.isArray(entry.hosts) ? entry.hosts.map(value => String(value || "")) : [],
         needsCode: entry.needsCode === true,
+        // 停用是仓库能下发的状态：站点关了，索引里标出来，界面据此藏起安装入口。
+        status: entry.status === "obsolete" ? "obsolete" : "active",
+        obsoleteReason: entry.status === "obsolete" ? String(entry.obsoleteReason || "") : "",
         spec: entry.needsCode === true ? null : entry.spec || null
       }))
       .filter(entry => entry.needsCode || (entry.spec && (entry.spec.kind || "price") === "price"))
