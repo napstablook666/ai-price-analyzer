@@ -65,15 +65,13 @@ function bumpVersion(version, part) {
 // 这些改动由 release 提交一起带走，不该算「脏树」。
 const RELEASE_PROSE = ["RELEASE_NOTES.md", "README.md", "README.en.md", "docs/guide/install.md"];
 
-function onlyProseChanged(porcelain) {
+export function onlyProseChanged(porcelain) {
   return porcelain
-    .split(/\r?\n/)
+    .split("\n")
     .filter((line) => line.trim())
     .every((line) => {
-      // run() 会 trim 掉首行状态码前的空格，不能按固定列宽切，按正则取路径。
-      const match = line.match(/^s*[A-Z?!]{1,2}s+(.+)$/);
-      if (!match) return false;
-      const path = match[1].trim().replace(/^"|"$/g, "");
+      // porcelain 是「两列状态码 + 空格 + 路径」，按固定列宽取路径最稳。
+      const path = line.slice(3).trim().replace(/^"|"$/g, "");
       return RELEASE_PROSE.includes(path);
     });
 }
@@ -85,7 +83,8 @@ function preflight(version, tag) {
   for (const [label, cwd] of [["扩展仓", ROOT], ["插件仓", PLUGIN_DIR]]) {
     // worktree 的 .git 是文件不是目录，存在就算通过。
     if (!existsSync(join(cwd, ".git"))) problems.push(`${label} 找不到 .git：${cwd}`);
-    const dirty = git(["status", "--porcelain"], { cwd });
+    // 取原始输出：run() 会 trim 掉首行状态码前的空格，一 trim 列宽就错位。
+    const dirty = (spawnSync("git", ["status", "--porcelain"], { cwd, encoding: "utf8" }).stdout || "").trimEnd();
     // 文案改动放行，由 release 提交一起带走；插件仓没有这个例外。
     if (dirty && !(cwd === ROOT && onlyProseChanged(dirty))) {
       problems.push(`${label} 有未提交改动，先提交或还原：\n${dirty}`);
@@ -192,4 +191,5 @@ function main() {
   console.log(`  gh release view ${tag}`);
 }
 
-main();
+// 被测试 import 时不要直接跑发版。
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main();
