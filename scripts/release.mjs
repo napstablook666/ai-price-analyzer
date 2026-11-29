@@ -187,9 +187,14 @@ function main() {
     action();
   }
 
-  console.log(`\n完成。接下来看发布流水线：`);
-  console.log(`  gh run watch --repo napstablook666/ai-price-analyzer`);
-  console.log(`  gh release view ${tag}`);
+  if (args.push) {
+    console.log(`\n完成。接下来看发布流水线：`);
+    console.log(`  gh run watch --repo napstablook666/ai-price-analyzer`);
+    console.log(`  gh release view ${tag}`);
+  } else {
+    console.log(`\n本地已备好 ${tag}，还没推。核对无误后：`);
+    console.log(`  git -C ../plugins push origin main && git push origin main ${tag}`);
+  }
 }
 
 // 被测试 import 时不要直接跑发版。
