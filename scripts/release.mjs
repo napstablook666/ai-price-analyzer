@@ -69,7 +69,13 @@ function onlyProseChanged(porcelain) {
   return porcelain
     .split(/\r?\n/)
     .filter((line) => line.trim())
-    .every((line) => RELEASE_PROSE.some((file) => line.slice(3).trim() === file || line.slice(3).trim().replace(/"/g, "") === file));
+    .every((line) => {
+      // run() 会 trim 掉首行状态码前的空格，不能按固定列宽切，按正则取路径。
+      const match = line.match(/^s*[A-Z?!]{1,2}s+(.+)$/);
+      if (!match) return false;
+      const path = match[1].trim().replace(/^"|"$/g, "");
+      return RELEASE_PROSE.includes(path);
+    });
 }
 
 function preflight(version, tag) {
