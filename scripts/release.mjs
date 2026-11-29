@@ -8,7 +8,8 @@
 //
 // 用法：
 //   node scripts/release.mjs minor                 # 只做预检并打印计划，不动任何东西
-//   node scripts/release.mjs minor --apply         # 真的执行
+//   node scripts/release.mjs minor --apply        # 本地执行：提交、打标签，不推
+//   node scripts/release.mjs minor --apply --push  # 连推送一起，推标签才真正发布
 //   node scripts/release.mjs patch --apply --skip-verify
 // 预检不过就什么都别做：先修干净再回来。
 
@@ -21,13 +22,14 @@ const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const PLUGIN_DIR = join(ROOT, "..", "plugins");
 
 function parseArgs(argv) {
-  const args = { part: "minor", apply: false, skipVerify: false };
+  const args = { part: "minor", apply: false, push: false, skipVerify: false };
   for (const token of argv) {
     if (["major", "minor", "patch"].includes(token)) args.part = token;
     else if (token === "--apply") args.apply = true;
+    else if (token === "--push") args.push = true;
     else if (token === "--skip-verify") args.skipVerify = true;
     else if (token === "--help" || token === "-h") {
-      console.log("用法：node scripts/release.mjs [major|minor|patch] [--apply] [--skip-verify]");
+      console.log("用法：node scripts/release.mjs [major|minor|patch] [--apply [--push]] [--skip-verify]");
       process.exit(0);
     } else throw new Error(`未知参数：${token}`);
   }
@@ -59,6 +61,17 @@ function bumpVersion(version, part) {
   return `${major}.${minor}.${patch + 1}`;
 }
 
+// 发版前人可以动的只有文案：发版说明本身，加上三处最容易过期的版本描述。
+// 这些改动由 release 提交一起带走，不该算「脏树」。
+const RELEASE_PROSE = ["RELEASE_NOTES.md", "README.md", "README.en.md", "docs/guide/install.md"];
+
+function onlyProseChanged(porcelain) {
+  return porcelain
+    .split(/\r?\n/)
+    .filter((line) => line.trim())
+    .every((line) => RELEASE_PROSE.some((file) => line.slice(3).trim() === file || line.slice(3).trim().replace(/"/g, "") === file));
+}
+
 function preflight(version, tag) {
   const problems = [];
   const report = (label, detail) => console.log(`  ${label}：${detail}`);
@@ -67,12 +80,16 @@ function preflight(version, tag) {
     // worktree 的 .git 是文件不是目录，存在就算通过。
     if (!existsSync(join(cwd, ".git"))) problems.push(`${label} 找不到 .git：${cwd}`);
     const dirty = git(["status", "--porcelain"], { cwd });
-    if (dirty) problems.push(`${label} 有未提交改动，先提交或还原：\n${dirty}`);
+    // 文案改动放行，由 release 提交一起带走；插件仓没有这个例外。
+    if (dirty && !(cwd === ROOT && onlyProseChanged(dirty))) {
+      problems.push(`${label} 有未提交改动，先提交或还原：\n${dirty}`);
+    }
     const branch = git(["rev-parse", "--abbrev-ref", "HEAD"], { cwd });
     if (branch !== "main") problems.push(`${label} 不在 main 上（当前 ${branch}）`);
     const ahead = git(["rev-list", "--count", `origin/main..HEAD`], { cwd });
     if (ahead !== "0") problems.push(`${label} 有 ${ahead} 个提交没推，先推或先合`);
-    report(label, dirty ? "有改动" : `干净，main 与 origin/main 同步`);
+    const proseOnly = dirty && cwd === ROOT && onlyProseChanged(dirty);
+    report(label, dirty ? (proseOnly ? "只有发版文案改动，随 release 提交带走" : "有改动") : `干净，main 与 origin/main 同步`);
   }
 
   if (git(["tag", "-l", tag], { quiet: true })) problems.push(`标签 ${tag} 已存在`);
@@ -140,12 +157,17 @@ function main() {
       git(["add", "-A"], { cwd: PLUGIN_DIR });
       run("git", ["commit", "-m", `chore(store): plugins.json 同步扩展 ${version}`], { cwd: PLUGIN_DIR });
     }],
-    ["打标签", () => run("git", ["tag", "-a", tag, "-m", tag])],
-    // 插件仓先推：扩展先到时 CI 会看到扩展新版本配旧索引，判漂移失败。
-    ["推插件仓", () => run("git", ["push", "origin", "main"], { cwd: PLUGIN_DIR })],
-    ["推扩展仓", () => run("git", ["push", "origin", "main"])],
-    ["推标签（触发 Release 工作流）", () => run("git", ["push", "origin", tag])]
+    ["打标签", () => run("git", ["tag", "-a", tag, "-m", tag])]
+    // 推送单独一组：本地提交和打标签都可回退，推上去就对外了，两件事不该一个开关。
   ];
+  if (args.push) {
+    steps.push(
+      // 插件仓先推：扩展先到时 CI 会看到扩展新版本配旧索引，判漂移失败。
+      ["推插件仓", () => run("git", ["push", "origin", "main"], { cwd: PLUGIN_DIR })],
+      ["推扩展仓", () => run("git", ["push", "origin", "main"])],
+      ["推标签（触发 Release 工作流）", () => run("git", ["push", "origin", tag])]
+    );
+  }
 
   if (!args.apply) {
     console.log("将按这个顺序执行：");
