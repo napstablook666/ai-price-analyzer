@@ -28,15 +28,14 @@ function printHelp() {
   node scripts/recharge-apply.mjs --check   只报告谁会被改，不写盘`);
 }
 
-export function renderBlock(record) {
+// 收银台报价的落地形状：JS 字面量和 preset.json 都用这一份，别各写一遍。
+export function paymentsFor(record) {
   const payments = Array.isArray(record.payments) ? record.payments : [];
-  if (payments.length === 0) return null;
   const collectedDate = String(record.collectedAt || "").slice(0, 10);
   // 收银台报美元时用站点自报的 usd_exchange_rate 折成人民币，和价格层用的是同一个汇率。
   // 站点没报汇率就留空：宁可这条不参与折算，也不猜一个汇率进来。
   const usdRate = Number(record.status?.parsed?.exchangeRate);
-  const lines = [BLOCK_START, "  rechargePayments: ["];
-  for (const payment of payments) {
+  return payments.map(payment => {
     const status = String(payment.status || "").trim().toLowerCase();
     let paidRmb = status && status !== "paid"
       ? null
@@ -44,17 +43,56 @@ export function renderBlock(record) {
     if (paidRmb === null && (!status || status === "paid") && payment.currency === "USD" && usdRate > 0) {
       paidRmb = Math.round(payment.payAmount * usdRate * 100) / 100;
     }
+    const at = payment.at || collectedDate;
+    return {
+      channel: payment.channel,
+      faceAmount: payment.faceAmount,
+      payAmount: payment.payAmount,
+      currency: payment.currency,
+      ...(status ? { status } : {}),
+      ...(Number.isFinite(paidRmb) ? { paidRmb } : {}),
+      ...(Number.isFinite(payment.feeRate) ? { feeRate: payment.feeRate } : {}),
+      ...(at ? { at } : {}),
+      ...(payment.note ? { note: payment.note } : {})
+    };
+  });
+}
+
+// 迁到 preset.json 的插件写 JSON，不再往源码里塞注释块：JSON 没有注释，生成块也就没存在必要。
+export function withPayments(presetData, payments) {
+  const keys = Object.keys(presetData).filter(key => key !== "rechargePayments" && key !== "rechargePaymentsVerified");
+  // 位置跟着充值口径走：插在最后一个 rechargeRate* 键之后，重复写入不会挪位。
+  const anchor = [...keys].reverse().find(key => key.startsWith("rechargeRate"));
+  const next = {};
+  for (const key of keys) {
+    next[key] = presetData[key];
+    if (key === anchor) {
+      next.rechargePayments = payments;
+      next.rechargePaymentsVerified = true;
+    }
+  }
+  if (!anchor) {
+    next.rechargePayments = payments;
+    next.rechargePaymentsVerified = true;
+  }
+  return next;
+}
+
+export function renderBlock(record) {
+  const payments = paymentsFor(record);
+  if (payments.length === 0) return null;
+  const lines = [BLOCK_START, "  rechargePayments: ["];
+  for (const payment of payments) {
     const fields = [
       `channel: ${JSON.stringify(payment.channel)}`,
       `faceAmount: ${payment.faceAmount}`,
       `payAmount: ${payment.payAmount}`,
       `currency: ${JSON.stringify(payment.currency)}`
     ];
-    if (status) fields.push(`status: ${JSON.stringify(status)}`);
-    if (Number.isFinite(paidRmb)) fields.push(`paidRmb: ${paidRmb}`);
+    if (payment.status) fields.push(`status: ${JSON.stringify(payment.status)}`);
+    if (Number.isFinite(payment.paidRmb)) fields.push(`paidRmb: ${payment.paidRmb}`);
     if (Number.isFinite(payment.feeRate)) fields.push(`feeRate: ${payment.feeRate}`);
-    const at = payment.at || collectedDate;
-    if (at) fields.push(`at: ${JSON.stringify(at)}`);
+    if (payment.at) fields.push(`at: ${JSON.stringify(payment.at)}`);
     if (payment.note) fields.push(`note: ${JSON.stringify(payment.note)}`);
     lines.push(`    { ${fields.join(", ")} },`);
   }
@@ -102,11 +140,31 @@ async function main() {
   let unchanged = 0;
   const skipped = [];
   for (const record of records) {
-    const block = renderBlock(record);
-    if (!block) {
+    const payments = paymentsFor(record);
+    if (payments.length === 0) {
       skipped.push(`${record.host}（payments 为空）`);
       continue;
     }
+    // 迁到 preset.json 的插件直接改 JSON：那里没有注释块，生成逻辑不用再拼源码。
+    const presetPath = path.join(PLUGINS_DIR, record.plugin, "preset.json");
+    let presetRaw = null;
+    try {
+      presetRaw = await readFile(presetPath, "utf8");
+    } catch {
+      presetRaw = null;
+    }
+    if (presetRaw !== null) {
+      const presetNext = `${JSON.stringify(withPayments(JSON.parse(presetRaw), payments), null, 2)}\n`;
+      if (presetNext === presetRaw) {
+        unchanged += 1;
+        continue;
+      }
+      if (!args.check) await writeFile(presetPath, presetNext, "utf8");
+      written += 1;
+      console.log(`${args.check ? "会改" : "已写"} ${record.plugin}：${payments.length} 条收银台报价`);
+      continue;
+    }
+    const block = renderBlock(record);
     const pluginPath = path.join(PLUGINS_DIR, record.plugin, "plugin.js");
     let source;
     try {

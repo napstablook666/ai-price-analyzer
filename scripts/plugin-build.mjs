@@ -79,7 +79,25 @@ function loadPlugin(id) {
   const modelsFile = path.join(dir, "models.json");
   const models = fs.existsSync(modelsFile) ? readJson(modelsFile) : { aliases: {} };
   const aliases = models?.aliases && typeof models.aliases === "object" ? models.aliases : {};
-  return { id, dir, manifest, kind: "price", source: fs.readFileSync(pluginFile, "utf8"), aliases, icon: findSiteIcon(dir), patch: readPluginPatch(id, dir) };
+  return { id, dir, manifest, kind: "price", source: fs.readFileSync(pluginFile, "utf8"), aliases, icon: findSiteIcon(dir), patch: readPluginPatch(id, dir), presetJson: readPresetJson(id, dir) };
+}
+
+// preset.json 是插件的数据面：数值、档位、说明都在里面，plugin.js 只留一次工厂调用。
+// 生成物里不引 JSON import —— MV3 下没必要为此换一套加载方式，构建时内联成常量即可。
+function readPresetJson(id, dir) {
+  const file = path.join(dir, "preset.json");
+  if (!fs.existsSync(file)) return null;
+  const raw = readJson(file);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`plugins/${id}/preset.json 必须是对象`);
+  if (raw.adapter !== undefined) throw new Error(`plugins/${id}/preset.json 不许写 adapter：采集行为归 plugin.js，数据归 preset.json`);
+  return raw;
+}
+
+function inlinePreset(source, preset, id) {
+  const pattern = /import preset from "\.\/preset\.json" with \{ type: "json" \};/;
+  if (!pattern.test(source)) return source;
+  if (!preset) throw new Error(`plugins/${id}/plugin.js 引用了 preset.json，但目录里没有这个文件`);
+  return source.replace(pattern, `const preset = ${JSON.stringify(preset, null, 2)};`);
 }
 
 // 仓库补丁：只改数值与别名，改不了采集行为。版本必须高于当前扩展版本，
@@ -141,7 +159,7 @@ function rewriteImports(source) {
 }
 
 function renderProvider(plugin) {
-  const body = rewriteImports(plugin.source).replace(/\s+$/u, "");
+  const body = inlinePreset(rewriteImports(plugin.source), plugin.presetJson, plugin.id).replace(/\s+$/u, "");
   if (!/^export const sitePlugin\b/m.test(body)) {
     throw new Error(`plugins/${plugin.id}/plugin.js 必须 export const sitePlugin`);
   }

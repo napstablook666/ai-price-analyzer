@@ -9,6 +9,7 @@ plugins/<id>/                  ← 唯一手写源，加站点只改这里
   manifest.json                站点元数据（出现在首页站点列表里）
   plugin.js                    站点适配实现，export const sitePlugin
   models.json                  站内模型写法 → 规范模型 id 的别名表
+  preset.json                  可选：站点数据（名称、币种、充值口径、说明），见「数据化插件」
   icon.svg | icon.png          站点图标，首页站点列和筛选列表都用它
 src/site-plugins/
   providers/<id>.js            ← 生成物，勿手改
@@ -162,6 +163,37 @@ export const sitePlugin = {
 - 只能 `import … from "@app/core/…"` 或 `"@app/shared/…"`，构建时改写成扩展内的相对路径。写 `../../` 会被测试拦下。
 - 禁止动态 `import()`，MV3 的 service worker 只认静态导入。
 - 插件代码跑在 service worker 里，没有 DOM；要读页面数据就走 `mode: "page"` 的采集请求，不要在插件里操作 DOM。
+
+## 数据化的插件：preset.json + defineSitePlugin
+
+模板站、以及「只是换了个域名」的站，不该各写一份 `plugin.js`。这类站把数据放进 `preset.json`，`plugin.js` 只剩一次工厂调用：
+
+```js
+import preset from "./preset.json" with { type: "json" };
+import { defineSitePlugin } from "@app/core/site-plugin-factory.js";
+import { DEFAULT_PRICING_ENDPOINT } from "@app/core/provider-registry.js";
+
+export const sitePlugin = defineSitePlugin({
+  preset,
+  hosts: ["0ait.com", "www.0ait.com"],
+  paths: ["/", "/pricing", "/console/topup"],
+  baseUrlPath: "/pricing",
+  adapter: { kind: "declarative", endpoint: DEFAULT_PRICING_ENDPOINT, method: "GET", responseFormat: "price-map", priceMap: { base: "tokenflux" } },
+  endpoint: DEFAULT_PRICING_ENDPOINT,
+  matchAnyPath: true,
+  rationale: "…"
+});
+```
+
+工厂负责补齐 `matches` / `prepare` / `mode` / `authType`，规则写死在这里，站点不再各写一遍：
+
+- `matches`：域名在 `hosts` 里（小写比较）、路径在 `paths` 里才算命中；`matchAnyPath: true` 时只看域名。
+- `prepare`：`baseUrl` 用「插件声明的域名」+ `baseUrlPath`。用户从 `www.` 进来、插件声明的是裸域时，落到裸域上，采集结果不会因为多一个 www 被当成两个站。
+- `preset.json` 里出现的键整体并进 `preset`；`preset.json` 不许写 `adapter`，采集行为归 `plugin.js`，数据归 `preset.json`，构建器直接拦。
+- 需要额外顶层字段（`decodeResponse`、`localStoragePageAuth` 之类）时用 `extras` 传，工厂会原样搬到插件对象上。
+- `preset.json` 的导入只允许 `./preset.json` 这一种写法，构建时内联成常量，不改扩展的加载方式。
+
+改数据（价格档位、充值口径、说明）只动 `preset.json`；改采集行为才动 `plugin.js`。两者分开以后，报价变更的 diff 是纯数据，评审不用读代码。
 
 ## models.json
 
