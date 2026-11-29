@@ -41,6 +41,7 @@ function run(command, args, { cwd = ROOT, quiet = false } = {}) {
   const result = spawnSync(command, args, { cwd, encoding: "utf8" });
   if (result.status !== 0) {
     console.error(`\n失败：${command} ${args.join(" ")}（cwd ${cwd}）`);
+    if (result.error) console.error(String(result.error.message || result.error));
     if (result.stdout) console.error(result.stdout.trim());
     if (result.stderr) console.error(result.stderr.trim());
     process.exit(1);
@@ -138,7 +139,7 @@ function main() {
 
   const steps = [
     ["升版本", () => run("node", ["scripts/sync-version.mjs", args.part])],
-    ["重算插件产物", () => run("npm", ["run", "plugins:build"])],
+    ["重算插件产物", () => run("node", ["scripts/plugin-build.mjs"])],
     [
       "跑闸门（干净签出）",
       () => {
@@ -146,7 +147,7 @@ function main() {
           console.log("  跳过：--skip-verify。这一版没有经过干净签出验证。");
           return;
         }
-        run("npm", ["run", "verify:clean"]);
+        run("node", ["scripts/verify-clean.mjs"]);
       }
     ],
     ["提交扩展仓", () => {
