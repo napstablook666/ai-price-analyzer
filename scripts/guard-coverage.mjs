@@ -84,6 +84,22 @@ for (const name of wasmProducts) {
   }
 }
 
+
+// 6. 发版产物自检必须挂在发布工作流上，而且得排在发布之前。
+//    2026-11-27 连发 v0.27.1 / v0.27.2 / v0.27.3，每轮 fix(release) 都是「包里少东西」，
+//    根因是工作流只造包不验包。脚本写进仓库却没接进 workflow 等于没写，这条把它钉住。
+if (!("release:verify-artifact" in (pkg.scripts || {}))) {
+  problems.push("缺少产物自检脚本：npm run release:verify-artifact");
+}
+const releaseWorkflow = readFileSync(new URL(".github/workflows/release.yml", ROOT), "utf8");
+if (!releaseWorkflow.includes("verify-artifact.mjs")) {
+  problems.push("release.yml 没有调用 scripts/verify-artifact.mjs：发版会在没有自检的情况下直接发布");
+}
+const verifyStepAt = releaseWorkflow.indexOf("Verify release artifact");
+const publishStepAt = releaseWorkflow.indexOf("Publish GitHub Release");
+if (verifyStepAt < 0 || publishStepAt < 0 || verifyStepAt > publishStepAt) {
+  problems.push("release.yml 的产物自检必须排在 Publish GitHub Release 之前");
+}
 if (problems.length > 0) {
   console.error(`护栏覆盖率检查失败，${problems.length} 处：`);
   for (const line of problems) console.error(`  ${line}`);

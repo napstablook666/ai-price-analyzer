@@ -83,6 +83,14 @@ jobs:
             --url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${version}/ai-relay-price-extension-${version}.zip" \
             --out dist/update.json
 
+      # 2026-11-27 连发三个补丁版的教训：工作流绿只证明包造出来了，不证明包是完整的。
+      # 这一步在发布前把包拆开对账，少文件、摘要不符、签名失效都会在这里失败。
+      - name: Verify release artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/verify-artifact.mjs --dir dist --version "${GITHUB_REF_NAME}" --source dist/source
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
