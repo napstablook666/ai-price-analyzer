@@ -96,11 +96,6 @@ export function getProxyPriceQuote(item = {}, groupRatio = 1, rechargeRate = 1, 
   };
 }
 
-export function getProxyPrices(item = {}, groupRatio = 1, rechargeRate = 1, basePrice = SYSTEM_BASE_PRICE_PER_1M, priceCurrencyVerified = true, rechargeRateVerified = true) {
-  const quote = getProxyPriceQuote(item, groupRatio, rechargeRate, basePrice, priceCurrencyVerified, rechargeRateVerified);
-  return quote.costPrices || { ...Object.fromEntries(STANDARD_PRICE_FIELDS.map(field => [field, null])), pricingUnavailable: true, pricingUnavailableReasons: quote.pricingUnavailableReasons };
-}
-
 export function workloadCost(prices = {}, usage = {}) {
   const perMillion = (price, tokens) => (Number.isFinite(price) ? price : 0) * ((Number(tokens) || 0) / 1_000_000);
   return perMillion(prices.input, usage.input) +

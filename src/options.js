@@ -1483,8 +1483,13 @@ async function bindUpdateDirectory() {
   } catch {
     return;
   }
-  if (!(await isExtensionDirectory(handle))) {
-    toast("这个目录里没有 manifest.json，不是扩展目录");
+  try {
+    if (!(await isExtensionDirectory(handle))) {
+      toast("这个目录里没有 manifest.json，不是扩展目录");
+      return;
+    }
+  } catch (error) {
+    toast(`读取扩展目录失败：${error.message}`);
     return;
   }
   await writeUpdateDirectory(handle);
@@ -1530,9 +1535,17 @@ async function installUpdateNow() {
     chrome.runtime.reload();
   } catch (error) {
     // 中途写坏就地把旧的 manifest 和 service worker 放回去，别留一个加载不起来的目录。
-    if (backup) await restoreBackup(directory, backup);
+    let message = error.message;
+    if (backup) {
+      try {
+        await restoreBackup(directory, backup);
+      } catch (rollbackError) {
+        message = `${message}；回滚也失败：${rollbackError.message}`;
+      }
+    }
     say("");
-    toast(`更新失败：${error.message}`);
+    toast(`更新失败：${message}`);
+  } finally {
     if (button) button.disabled = false;
   }
 }

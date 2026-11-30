@@ -9,11 +9,11 @@ import { collectStation as collectPreparedStation } from "../src/core/collectors
 import { ALL_IN_ONE_MODELS_ENDPOINT, CENTOS_PRICING_ENDPOINT, HEPINGAN_CHANNELS_ENDPOINT, WINDHUB_PRICING_ENDPOINT, PROVIDER_REGISTRY, prepareStationInput, providerById, providerForStation } from "../src/core/provider-registry.js";
 import { AIAPI_EFFECTIVE_PRICE_FIELDS, AIAPI_GROUP_PRICE_FIELDS, AIAPI_PRICE_KEYS } from "../src/core/aiapi-contract.js";
 import { buildStationRequest, resolveStationCollection } from "../src/core/request-strategy.js";
-import { addRecommendationStatus, buildComparisonRows, currencyToRmb, filterComparisonsByMode, getProxyPriceQuote, getProxyPrices, summarizeComparisons, workloadCost } from "../src/core/pricing.js";
+import { addRecommendationStatus, buildComparisonRows, currencyToRmb, filterComparisonsByMode, getProxyPriceQuote, summarizeComparisons, workloadCost } from "../src/core/pricing.js";
 import { getPartialDiagnostics } from "../src/core/partial-diagnostics.js";
 import { createDashboardIndex, emptyStateCopy, matchesModelQueries, modeSwitchFilters, paginateRows, parsePageInput, debounce, pendingSitePlugins, rowBandClasses } from "../src/dashboard-index.js";
 import { dashboardPriceLines, formatSourcePrice } from "../src/dashboard-pricing.js";
-import { buildModelMatchIndex, matchModel, matchModelWithOverrides, matchOne } from "../src/core/matching.js";
+import { buildModelMatchIndex, matchModel, matchModelWithOverrides } from "../src/core/matching.js";
 import { canonicalKey, resolveCanonicalModel } from "../src/core/canonical.js";
 import { normalizePricingPayload } from "../src/core/normalizers.js";
 import { OPENROUTER_URL, convertRechargeAmount, DEFAULT_EXCHANGE_RATE, DEFAULT_MONTHLY_USAGE, currentSiteOrigin, isSecureRemoteUrl, normalizeSettings, normalizeStation, TOKENS_PER_MILLION, usagePresetId, usagePresetOptions, usagePresetUsage } from "../src/shared/schema.js";
@@ -24,8 +24,6 @@ import {
   CONTENT_BRIDGE_VERSION,
   CONTENT_PROBE_REQUEST_TYPE,
   CONTENT_PROBE_RESPONSE_TYPE,
-  LEGACY_PAGE_WINDOW_CAPTURE_REQUEST_TYPE,
-  LEGACY_PAGE_WINDOW_REQUEST_TYPE,
   LEGACY_PAGE_WINDOW_RESPONSE_TYPE,
   PAGE_BRIDGE_VERSION,
   PAGE_RUNTIME_CAPTURE_TYPE,
@@ -923,7 +921,7 @@ test("collects AIAPI prices through its logged-in model page", async () => {
   assert.equal(model.model_name, "gpt-5.6-luna");
   assert.equal(model.proxy_group_name, "Starter 0.25x");
   assert.equal(snapshot.normalized.group_ratio[model.proxy_group_name], 0.25);
-  assert.deepEqual(getProxyPrices(model, snapshot.normalized.group_ratio[model.proxy_group_name]), {
+  assert.deepEqual(getProxyPriceQuote(model, snapshot.normalized.group_ratio[model.proxy_group_name]).costPrices, {
     input: 0.25, output: 1.5, cacheRead: 0.025, cacheWrite: 0.1, request: null, imageOutput: null, imagePrice: null
   });
 });
@@ -1657,13 +1655,15 @@ test("normalizes user-confirmed model match overrides", () => {
 });
 
 test("applies recharge ratio only to foreign-currency prices", () => {
-  assert.equal(getProxyPrices({ input_price: 2, output_price: 3, price_currency: "USD" }, 1, 1.2).input, 2.4);
-  assert.equal(getProxyPrices({ input_price: 2, output_price: 3, price_currency: "CNY" }, 1, 1.2).input, 2);
-  assert.equal(getProxyPrices({ input_price: 2, output_price: 3, price_currency: "CREDITS" }, 1, 1.2).input, 2.4);
+  assert.equal(getProxyPriceQuote({ input_price: 2, output_price: 3, price_currency: "USD" }, 1, 1.2).costPrices.input, 2.4);
+  assert.equal(getProxyPriceQuote({ input_price: 2, output_price: 3, price_currency: "CNY" }, 1, 1.2).costPrices.input, 2);
+  assert.equal(getProxyPriceQuote({ input_price: 2, output_price: 3, price_currency: "CREDITS" }, 1, 1.2).costPrices.input, 2.4);
   const unverified = getProxyPriceQuote({ input_price: 2, output_price: 3, price_currency: "USD" }, 1, 1.2, undefined, true, false);
   assert.equal(unverified.costPrices.input, 2);
   assert.deepEqual(unverified.pricingUnavailableReasons, []);
-  assert.equal(getProxyPrices({ input_price: 2, price_currency: "USD" }, 1, 1.2, undefined, false, true).input, null);
+  const unverifiedCurrency = getProxyPriceQuote({ input_price: 2, price_currency: "USD" }, 1, 1.2, undefined, false, true);
+  assert.equal(unverifiedCurrency.costPrices, null);
+  assert.ok(unverifiedCurrency.pricingUnavailableReasons.includes("currency_unverified"));
 });
 
 test("keeps missing CREDITS output prices missing in comparison", () => {
@@ -1696,8 +1696,8 @@ test("keeps missing CREDITS output prices missing in comparison", () => {
   assert.equal(offer.quotedPrices.input, 2);
   assert.equal(offer.quotedPrices.output, null);
   assert.notEqual(offer.quotedPrices.output, offer.quotedPrices.input);
-  assert.equal(getProxyPrices({ input_price: 2, completion_ratio: 3, price_currency: "CREDITS" }).output, 6);
-  assert.equal(getProxyPrices({ input_price: 2, output_price: 0, completion_ratio: null, price_currency: "CREDITS" }).output, 0);
+  assert.equal(getProxyPriceQuote({ input_price: 2, completion_ratio: 3, price_currency: "CREDITS" }).costPrices.output, 6);
+  assert.equal(getProxyPriceQuote({ input_price: 2, output_price: 0, completion_ratio: null, price_currency: "CREDITS" }).costPrices.output, 0);
 });
 
 test("uses a 1:1 comparison rate unless recharge verification is explicitly true", () => {
@@ -2137,10 +2137,10 @@ test("collects SoleAPI prices from its public API", async () => {
   assert.equal(model.cache_write_1h_price, 12);
   assert.equal(model.price_currency, "CREDITS");
   assert.equal(model.proxy_group_name, "MiniMax Official");
-  assert.equal(getProxyPrices(model, 1, 1.2).input, 3.024);
+  assert.equal(getProxyPriceQuote(model, 1, 1.2).costPrices.input, 3.024);
   assert.equal(imageModel.request_price, 0.004);
   assert.equal(imageModel.image_price, 0.4);
-  assert.equal(getProxyPrices(imageModel, 1, 1.2).request, 0.0048);
+  assert.equal(getProxyPriceQuote(imageModel, 1, 1.2).costPrices.request, 0.0048);
 });
 
 test("collects Liuguang public model price books without credentials", async () => {
@@ -2189,7 +2189,7 @@ test("collects Liuguang public model price books without credentials", async () 
   assert.equal(chat.cache_read_price, 0.5);
   assert.equal(chat.cache_write_price, 3);
   assert.equal(chat.price_currency, "CREDITS");
-  assert.equal(getProxyPrices(chat, 1, 0.02).input, 0.04);
+  assert.equal(getProxyPriceQuote(chat, 1, 0.02).costPrices.input, 0.04);
   assert.equal(snapshot.normalized.data.find(item => item.model_name === "image-test").image_price, 0.4);
 });
 
@@ -2654,7 +2654,7 @@ test("collects FastAIToken channel prices through the logged-in page", async () 
   assert.equal(longContext.cache_write_1h_price, 4);
   assert.equal(longContext.group_ratio, 1);
   assert.ok(Math.abs(imageModel.request_price - 0.008) < 1e-9);
-  assert.equal(getProxyPrices(shortContext, 1, 1.2).input, 9.6);
+  assert.equal(getProxyPriceQuote(shortContext, 1, 1.2).costPrices.input, 9.6);
   const capturedPageFetch = async request => {
     assert.equal(request.capture, true);
     return { ok: true, status: 200, body: { data: [{ name: "FastAI", platforms: [{
@@ -2806,7 +2806,7 @@ test("normalizes NodeAI model-plaza pricing with explicit dispatch", () => {
   assert.equal(image.request_price, null);
   assert.equal(image.group_ratio, 0.8);
   assert.equal(image.price_currency, "CNY");
-  const imagePrices = getProxyPrices(image, 1, 7.2);
+  const imagePrices = getProxyPriceQuote(image, 1, 7.2).costPrices;
   assert.equal(imagePrices.imagePrice, 2.5);
   // 按张计价的整条不进比价表，出图张数不再进月成本。
   assert.equal(workloadCost(imagePrices, { requests: 100, images: 2 }), 0);
@@ -2823,7 +2823,7 @@ test("normalizes NodeAI model-plaza pricing with explicit dispatch", () => {
   assert.equal(text.output_price, 3);
   assert.equal(text.cache_read_price, 0.15);
   assert.equal(text.price_currency, "CNY");
-  const textPrices = getProxyPrices(text, 1, 7.2);
+  const textPrices = getProxyPriceQuote(text, 1, 7.2).costPrices;
   assert.equal(textPrices.input, 1.5);
   assert.equal(textPrices.output, 3);
   assert.equal(text.cache_write_price, null);
@@ -2958,8 +2958,8 @@ test("normalizes fuck-everyone model-plaza token, image, and per-request pricing
   const confirmed = normalizePricingPayload(fuckEveryoneFixture, "fuck-everyone-model-plaza", { priceCurrency: "CNY" });
   const image = confirmed.data.find(model => model.model_name === "image-model");
   const text = confirmed.data.find(model => model.model_name === "text-model");
-  const imagePrices = getProxyPrices(image, 1, 1, 2, true);
-  const textPrices = getProxyPrices(text, 1, 1, 2, true);
+  const imagePrices = getProxyPriceQuote(image, 1, 1, 2, true).costPrices;
+  const textPrices = getProxyPriceQuote(text, 1, 1, 2, true).costPrices;
   assert.equal(image.price_currency, "CNY");
   assert.equal(imagePrices.imageInput, 3.75);
   assert.equal(imagePrices.imageOutput, 50000);
@@ -5238,7 +5238,7 @@ test("reports an unreachable site and closes the tab when the error page persist
 
 test("matches official model and compares station offer", () => {
   const official = [{ name: "openai/gpt-4o", aliases: ["gpt-4o"], provider: "openai", input: 5, output: 15 }];
-  assert.equal(matchOne("gpt-4o", official).match.name, "openai/gpt-4o");
+  assert.equal(matchModel("gpt-4o", official)[0].match.name, "openai/gpt-4o");
   const [comparison] = buildComparisonRows({
     stations: [{ id: "station-a", name: "A", rechargeRate: 1, basePricePerMillion: 0.55 }],
     snapshots: [{ stationId: "station-a", collectedAt: 1, status: "success", normalized: { sourceFormat: "pqh", data: [{ model_name: "gpt-4o", model_display_name: "GPT-4o", input_price: 1, output_price: 2, price_currency: "USD", evidence: "exact" }], group_ratio: {} } }],

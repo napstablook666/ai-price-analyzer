@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { extractZip, readZipEntries } from "../src/core/zip-extract.js";
+import { extractEntry, readZipEntries } from "../src/core/zip-extract.js";
 import { applyUpdate, isExtensionDirectory, readLocalHashes, restoreBackup } from "../src/core/self-update-apply.js";
 
 const encoder = new TextEncoder();
@@ -29,7 +29,7 @@ async function makeZip(files, { deflate = false } = {}) {
   const central = [];
   let offset = 0;
 
-  for (const [path, value] of Object.entries(files)) {
+  for (const [path, value] of (Array.isArray(files) ? files : Object.entries(files))) {
     const name = encoder.encode(path);
     const data = typeof value === "string" ? encoder.encode(value) : value;
     const stored = deflate ? await deflateRaw(data) : data;
@@ -79,40 +79,61 @@ async function makeZip(files, { deflate = false } = {}) {
 }
 
 // 只实现我们用到的那几个方法，行为对齐 FileSystemDirectoryHandle。
-function createFakeDirectory(seed = {}) {
+
+function createFakeDirectory(seed = {}, { onCall = () => {}, directoryRequests = [], writes = [] } = {}) {
   const files = new Map(Object.entries(seed).map(([path, value]) => [path, typeof value === "string" ? encoder.encode(value) : value]));
+  const directories = new Set([""]);
+  for (const path of files.keys()) {
+    const parts = path.split("/");
+    for (let index = 1; index < parts.length; index++) directories.add(parts.slice(0, index).join("/"));
+  }
 
   function makeHandle(prefix) {
     return {
       async getFileHandle(name, options = {}) {
         const path = prefix + name;
+        onCall("getFileHandle", path, options);
         if (!files.has(path)) {
-          if (!options.create) throw new Error(`NotFoundError: ${path}`);
+          if (!options.create) throw new DOMException(`NotFoundError: ${path}`, "NotFoundError");
           files.set(path, new Uint8Array(0));
         }
         const bytes = files.get(path);
         return {
-          getFile: async () => ({ arrayBuffer: async () => new Uint8Array(bytes).buffer }),
+          getFile: async () => {
+            onCall("getFile", path);
+            return { arrayBuffer: async () => {
+              onCall("arrayBuffer", path);
+              return new Uint8Array(bytes).buffer;
+            } };
+          },
           createWritable: async () => {
             const chunks = [];
             return {
               write: async chunk => chunks.push(new Uint8Array(chunk)),
-              close: async () => files.set(path, concat(chunks)),
+              close: async () => { writes.push(path); files.set(path, concat(chunks)); },
               abort: async () => chunks.length = 0
             };
           }
         };
       },
-      async getDirectoryHandle(name) {
-        return makeHandle(`${prefix}${name}/`);
+      async getDirectoryHandle(name, options = {}) {
+        const path = prefix + name;
+        directoryRequests.push({ path, create: options.create === true });
+        onCall("getDirectoryHandle", path, options);
+        if (!directories.has(path) && !options.create) throw new DOMException(`NotFoundError: ${path}`, "NotFoundError");
+        if (options.create) directories.add(path);
+        return makeHandle(`${path}/`);
       },
       async removeEntry(name) {
-        files.delete(prefix + name);
+        const path = prefix + name;
+        onCall("removeEntry", path);
+        if (!files.has(path)) throw new DOMException(`NotFoundError: ${path}`, "NotFoundError");
+        files.delete(path);
       }
     };
   }
 
-  return { files, handle: makeHandle("") };
+  return { files, handle: makeHandle(""), directoryRequests, writes };
 }
 
 async function sha256Hex(bytes) {
@@ -143,14 +164,36 @@ test("readZipEntries 认得 stored 与 deflate 两种条目", async () => {
     assert.deepEqual(entries.map(entry => entry.path), ["manifest.json", "src/a.js"]);
     assert.equal(entries[0].method, deflate ? 8 : 0);
 
-    const files = await extractZip(zip);
-    assert.equal(decoder.decode(files.get("src/a.js")), "console.log(1)");
+    const sourceEntry = entries.find(entry => entry.path === "src/a.js");
+    assert.equal(decoder.decode(await extractEntry(zip, sourceEntry)), "console.log(1)");
   }
 });
 
 test("readZipEntries 把反斜杠路径归一成正斜杠", async () => {
   const zip = await makeZip({ "src\\a.js": "x" });
   assert.deepEqual(readZipEntries(zip).map(entry => entry.path), ["src/a.js"]);
+});
+
+test("readZipEntries and applyUpdate reject exact, slash-normalized, and case-only collisions before writes or deletions", async () => {
+  const collisions = [
+    [["src/a.js", "first"], ["src/a.js", "second"]],
+    [["src\\a.js", "first"], ["src/a.js", "second"]],
+    [["src/a.js", "first"], ["src/A.js", "second"]]
+  ];
+
+  for (const entries of collisions) {
+    const zip = await makeZip(entries);
+    assert.throws(() => readZipEntries(zip), /路径重复/);
+
+    const { files, handle, writes } = createFakeDirectory({ "manifest.json": "original", "src/old.js": "keep" });
+    await assert.rejects(
+      applyUpdate({ dirHandle: handle, zipBuffer: zip, manifest: { files: {}, deleted: ["src/old.js"] } }),
+      /路径重复/
+    );
+    assert.deepEqual(writes, []);
+    assert.equal(decoder.decode(files.get("manifest.json")), "original");
+    assert.equal(decoder.decode(files.get("src/old.js")), "keep");
+  }
 });
 
 test("readZipEntries 拒绝不是 zip 的字节", () => {
@@ -211,10 +254,65 @@ test("applyUpdate 拒绝缺文件的包和不安全的路径", async () => {
   );
 });
 
-test("readLocalHashes 读不到的文件不出现在结果里", async () => {
-  const { handle } = createFakeDirectory({ "manifest.json": "{}" });
-  const hashes = await readLocalHashes(handle, { files: { "manifest.json": "x", "src/gone.js": "y" } });
-  assert.deepEqual(Object.keys(hashes), ["manifest.json"]);
+test("readLocalHashes treats NotFoundError as absence without creating parent directories", async () => {
+  const { handle, directoryRequests } = createFakeDirectory({ "src/existing.js": "existing" });
+  const hashes = await readLocalHashes(handle, {
+    files: { "src/existing.js": "x", "src/gone.js": "y", "new/nested.js": "z" }
+  });
+  assert.deepEqual(Object.keys(hashes), ["src/existing.js"]);
+  assert.deepEqual(directoryRequests, [
+    { path: "src", create: false },
+    { path: "src", create: false },
+    { path: "new", create: false }
+  ]);
+});
+
+test("filesystem permission and I/O errors propagate from detection, hashing, backup, and deletion", async () => {
+  const detectionError = new DOMException("permission denied", "NotAllowedError");
+  const detection = createFakeDirectory({ "manifest.json": "{}" }, {
+    onCall(method, path) {
+      if (method === "getFileHandle" && path === "manifest.json") throw detectionError;
+    }
+  });
+  await assert.rejects(isExtensionDirectory(detection.handle), error => error === detectionError);
+
+  const hashError = new DOMException("disk read failed", "NotReadableError");
+  const hashing = createFakeDirectory({ "src/file.js": "source" }, {
+    onCall(method, path) {
+      if (method === "getFile" && path === "src/file.js") throw hashError;
+    }
+  });
+  await assert.rejects(readLocalHashes(hashing.handle, { files: { "src/file.js": "x" } }), error => error === hashError);
+
+  const backupError = new Error("unexpected filesystem failure");
+  const backupFiles = { "manifest.json": "{}", "src/service-worker.js": "old" };
+  const backupZipFiles = { "manifest.json": "new", "src/service-worker.js": "new" };
+  const backupZip = await makeZip(backupZipFiles);
+  const backupManifest = await makeManifest(backupZipFiles);
+  const backupDirectory = createFakeDirectory(backupFiles, {
+    onCall(method, path) {
+      if (method === "getFile" && path === "src/service-worker.js") throw backupError;
+    }
+  });
+  await assert.rejects(
+    applyUpdate({ dirHandle: backupDirectory.handle, zipBuffer: backupZip, manifest: backupManifest }),
+    error => error === backupError
+  );
+
+  const deletionError = new DOMException("permission revoked", "NotAllowedError");
+  const deletionZipFiles = { "manifest.json": "new" };
+  const deletionZip = await makeZip(deletionZipFiles);
+  const deletionManifest = await makeManifest(deletionZipFiles, { deleted: ["src/old.js"] });
+  const deletionDirectory = createFakeDirectory({ "manifest.json": "old", "src/old.js": "keep" }, {
+    onCall(method, path) {
+      if (method === "removeEntry" && path === "src/old.js") throw deletionError;
+    }
+  });
+  await assert.rejects(
+    applyUpdate({ dirHandle: deletionDirectory.handle, zipBuffer: deletionZip, manifest: deletionManifest }),
+    error => error === deletionError
+  );
+  assert.equal(decoder.decode(deletionDirectory.files.get("src/old.js")), "keep");
 });
 
 test("restoreBackup 把旧 manifest.json 写回去", async () => {

@@ -231,11 +231,6 @@ export async function requestLatestRelease({
   return { release, etag: headerValue(response, "etag") || "", notModified: false, source: "api", resetAt: 0 };
 }
 
-export async function fetchLatestRelease(options = {}) {
-  const { release } = await requestLatestRelease(options);
-  return release;
-}
-
 // 页面取到的版本不带发布说明：先看缓存，再试一次接口，拿不到就留空，不因此判失败。
 async function withReleaseNotes(release, { channel, fetchImpl, cachedRelease, now = Date.now }) {
   if (cachedRelease && cachedRelease.version === release.version && cachedRelease.notes) {

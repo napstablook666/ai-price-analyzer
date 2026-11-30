@@ -33,6 +33,7 @@ export function readZipEntries(buffer) {
   if (total === 0xffff || directoryOffset === 0xffffffff) fail("更新包用了 zip64，暂不支持");
 
   const entries = [];
+  const seenPathKeys = new Set();
   let cursor = directoryOffset;
   for (let index = 0; index < total; index += 1) {
     if (cursor + 46 > bytes.byteLength) fail("更新包的中央目录被截断");
@@ -49,6 +50,9 @@ export function readZipEntries(buffer) {
 
     // Windows 打包工具会写反斜杠，统一成 web 路径再交给后续校验。
     const path = decodeName(bytes.subarray(cursor + 46, cursor + 46 + nameLength)).replace(/\\/g, "/");
+    const pathKey = path.toLowerCase();
+    if (seenPathKeys.has(pathKey)) fail(`更新包里 ${path} 与其他文件路径重复`);
+    seenPathKeys.add(pathKey);
     cursor += 46 + nameLength + extraLength + commentLength;
 
     if (path.endsWith("/")) continue;
@@ -82,14 +86,4 @@ export async function extractEntry(buffer, entry) {
   const inflated = await inflateRaw(raw);
   if (entry.size && inflated.length !== entry.size) fail(`更新包里 ${entry.path} 解压后长度不对`);
   return inflated;
-}
-
-// 解出 { 路径: 字节 }，重复路径直接判错——正常发版不会出现。
-export async function extractZip(buffer) {
-  const files = new Map();
-  for (const entry of readZipEntries(buffer)) {
-    if (files.has(entry.path)) fail(`更新包里 ${entry.path} 出现了两次`);
-    files.set(entry.path, await extractEntry(buffer, entry));
-  }
-  return files;
 }

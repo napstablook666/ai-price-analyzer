@@ -11,6 +11,10 @@ function fail(message) {
   throw new Error(message);
 }
 
+function isNotFoundError(error) {
+  return error?.name === "NotFoundError";
+}
+
 function toHex(buffer) {
   return [...new Uint8Array(buffer)].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -26,7 +30,8 @@ export async function isExtensionDirectory(dirHandle) {
   try {
     await dirHandle.getFileHandle(REQUIRED_ENTRY);
     return true;
-  } catch {
+  } catch (error) {
+    if (!isNotFoundError(error)) throw error;
     return false;
   }
 }
@@ -37,7 +42,8 @@ export async function readLocalHashes(dirHandle, manifest, { subtle = globalThis
   for (const path of [...Object.keys(manifest.files), ...(manifest.deleted || [])]) {
     try {
       hashes[path] = await sha256Of(await resolveFile(dirHandle, path), subtle);
-    } catch {
+    } catch (error) {
+      if (!isNotFoundError(error)) throw error;
       // 读不到就是没这个文件，交给 diffFiles 判成需要写入。
     }
   }
@@ -50,15 +56,15 @@ async function resolveFile(dirHandle, path) {
   return parent.getFileHandle(path.split("/").pop());
 }
 
-async function resolveParent(dirHandle, path) {
+async function resolveParent(dirHandle, path, { create = false } = {}) {
   const parts = path.split("/");
   let current = dirHandle;
-  for (const part of parts.slice(0, -1)) current = await current.getDirectoryHandle(part, { create: true });
+  for (const part of parts.slice(0, -1)) current = await current.getDirectoryHandle(part, { create });
   return current;
 }
 
 async function writeFileEntry(dirHandle, path, bytes) {
-  const parent = await resolveParent(dirHandle, path);
+  const parent = await resolveParent(dirHandle, path, { create: true });
   const handle = await parent.getFileHandle(path.split("/").pop(), { create: true });
   const writable = await handle.createWritable({ keepExistingData: false });
   try {
@@ -76,13 +82,15 @@ async function removeFileEntry(dirHandle, path) {
   for (const part of parts.slice(0, -1)) {
     try {
       current = await current.getDirectoryHandle(part);
-    } catch {
+    } catch (error) {
+      if (!isNotFoundError(error)) throw error;
       return;
     }
   }
   try {
     await current.removeEntry(parts[parts.length - 1]);
-  } catch {
+  } catch (error) {
+    if (!isNotFoundError(error)) throw error;
     // 已经不在了，当作成功。
   }
 }
@@ -94,7 +102,8 @@ async function readBackup(dirHandle, paths, subtle) {
       const handle = await resolveFile(dirHandle, path);
       const buffer = await handle.getFile().then(file => file.arrayBuffer());
       backup[path] = { sha256: toHex(await subtle.digest("SHA-256", buffer)), bytes: buffer };
-    } catch {
+    } catch (error) {
+      if (!isNotFoundError(error)) throw error;
       // 旧扩展没有这个文件，回滚时就不需要它。
     }
   }

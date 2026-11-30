@@ -181,9 +181,3 @@ export function matchModelWithOverrides(proxyName, officialList = [], { stationI
   }
   return matchModel(proxyName, officialList, undefined, matchingIndex);
 }
-
-
-
-export function matchOne(proxyName, officialList, _legacyRules) {
-  return matchModel(proxyName, officialList, undefined)[0] || null;
-}

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   checkForUpdate,
   compareVersions,
-  fetchLatestRelease,
+  requestLatestRelease,
   isNewerVersion,
   normalizeRelease,
   normalizeUpdateChannel,
@@ -99,20 +99,20 @@ test("发布说明压成纯文本并按长度截断", () => {
 
 test("稳定渠道打到 releases/latest，每个版本渠道打到列表", async () => {
   const calls = [];
-  await fetchLatestRelease({ channel: "stable", fetchImpl: fakeFetch({ tag_name: "v0.4.0" }, 200, calls) });
-  await fetchLatestRelease({ channel: "prerelease", fetchImpl: fakeFetch([{ tag_name: "v0.5.0-beta.1", prerelease: true }], 200, calls) });
+  await requestLatestRelease({ channel: "stable", fetchImpl: fakeFetch({ tag_name: "v0.4.0" }, 200, calls) });
+  await requestLatestRelease({ channel: "prerelease", fetchImpl: fakeFetch([{ tag_name: "v0.5.0-beta.1", prerelease: true }], 200, calls) });
   assert.match(calls[0].url, /releases\/latest$/);
   assert.match(calls[1].url, /releases\?per_page=10$/);
   assert.equal(calls[0].options.cache, "no-store");
 });
 
 test("列表渠道跳过草稿取第一条可用版本", async () => {
-  const release = await fetchLatestRelease({ channel: "prerelease", fetchImpl: fakeFetch([{ tag_name: "v0.5.0", draft: true }, { tag_name: "v0.4.1" }]) });
+  const { release } = await requestLatestRelease({ channel: "prerelease", fetchImpl: fakeFetch([{ tag_name: "v0.5.0", draft: true }, { tag_name: "v0.4.1" }]) });
   assert.equal(release.version, "0.4.1");
 });
 
 test("404 视为仓库还没发版本", async () => {
-  assert.equal(await fetchLatestRelease({ channel: "stable", fetchImpl: fakeFetch({ message: "Not Found" }, 404) }), null);
+  assert.equal((await requestLatestRelease({ channel: "stable", fetchImpl: fakeFetch({ message: "Not Found" }, 404) })).release, null);
   const result = await checkForUpdate({ currentVersion: "0.3.0", fetchImpl: fakeFetch({ message: "Not Found" }, 404), now: () => 1700000000000 });
   assert.equal(result.status, "none");
   assert.equal(result.hasUpdate, false);
