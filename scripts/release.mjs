@@ -165,6 +165,8 @@ function main() {
       git(["add", "-A"], { cwd: PLUGIN_DIR });
       run("git", ["commit", "-m", `chore(store): plugins.json 同步扩展 ${version}`], { cwd: PLUGIN_DIR });
     }],
+    // Release 工作流要在插件仓签同一个标签（Check out plugin sources），两边都得打。
+    ["打插件仓标签", () => run("git", ["tag", "-a", tag, "-m", tag], { cwd: PLUGIN_DIR })],
     ["打标签", () => run("git", ["tag", "-a", tag, "-m", tag])]
     // 推送单独一组：本地提交和打标签都可回退，推上去就对外了，两件事不该一个开关。
   ];
@@ -172,6 +174,7 @@ function main() {
     steps.push(
       // 插件仓先推：扩展先到时 CI 会看到扩展新版本配旧索引，判漂移失败。
       ["推插件仓", () => run("git", ["push", "origin", "main"], { cwd: PLUGIN_DIR })],
+      ["推插件仓标签", () => run("git", ["push", "origin", tag], { cwd: PLUGIN_DIR })],
       ["推扩展仓", () => run("git", ["push", "origin", "main"])],
       ["推标签（触发 Release 工作流）", () => run("git", ["push", "origin", tag])]
     );
