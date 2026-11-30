@@ -58,7 +58,7 @@ test("inventory uses 104/90/14/89 and excludes public-pricing", () => {
   assert.equal(result.manifests, 104);
   assert.equal(result.direct, 90);
   assert.equal(result.page, 14);
-  assert.equal(result.directSitePlugins, 90);
+  assert.equal(result.directSitePlugins, 89);
   assert.deepEqual(result.excludedGeneric, ["public-pricing"]);
   assert.equal(directEntries().some(entry => entry.mode === "page"), false);
   assert.equal(directEntries().some(entry => entry.id === "public-pricing"), false);
