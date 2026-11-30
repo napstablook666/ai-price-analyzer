@@ -139,7 +139,6 @@ function main() {
 
   const steps = [
     ["升版本", () => run("node", ["scripts/sync-version.mjs", args.part])],
-    ["重算插件产物", () => run("node", ["scripts/plugin-build.mjs"])],
     [
       "跑闸门（干净签出）",
       () => {
@@ -152,6 +151,7 @@ function main() {
         run("node", ["scripts/verify-clean.mjs", "--dirty-ok"]);
       }
     ],
+    ["重算插件产物", () => run("node", ["scripts/plugin-build.mjs"])],
     ["提交扩展仓", () => {
       git(["add", "-A"]);
       run("git", ["commit", "-m", `release: ${tag}`]);
