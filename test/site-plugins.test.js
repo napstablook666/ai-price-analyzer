@@ -7,6 +7,7 @@ import { addProviderStationPresets } from "../src/core/station-presets.js";
 import { SITE_PLUGIN_CATALOG, sitePluginCatalogForStations, sitePluginForStation } from "../src/site-plugins/catalog.js";
 import { loadSitePlugin, loadSitePlugins, loadedSitePluginIds, pruneSitePlugins, resetSitePluginLoader, syncSitePlugins } from "../src/site-plugins/loader.js";
 import { collectStation } from "../src/core/collectors.js";
+import { renewalFromProvider } from "../src/core/renewal.js";
 
 import { resolveStationCollection } from "../src/core/request-strategy.js";
 import { buildComparisonRows } from "../src/core/pricing.js";
@@ -57,6 +58,48 @@ test("五个无 refresh 站都声明了续期路径，探活头引用的字段�
     assert.equal(module.sitePlugin.request.pageAuth?.header, "New-Api-User", `${id} 的页面认证被动了`);
   }
 });
+test("崇澈 API 登录充值配置走 cookie 无窗口续期", async () => {
+  await withCleanRegistry(async () => {
+    const providers = await loadSitePlugins(["chongcheapi"]);
+    const [preset] = addProviderStationPresets([], providers);
+    const collection = resolveStationCollection(preset);
+    const station = collection.station;
+    const provider = providers[0];
+
+    assert.equal(station.priceCurrency, "CREDITS");
+    assert.equal(station.priceCurrencyVerified, true);
+    assert.equal(station.rechargeRate, 1);
+    assert.equal(station.rechargeRateVerified, false);
+    assert.equal(station.rechargePlansVerified, true);
+    assert.deepEqual(station.rechargeTiers.map(tier => [tier.amount, tier.discount]), [
+      [1, 1], [10, 1], [20, 1], [50, 1], [100, 0.99], [200, 0.98],
+      [500, 0.97], [1000, 0.97], [2000, 0.96], [5000, 0.95]
+    ]);
+    assert.deepEqual(station.rechargePlans.map(plan => [plan.amount, plan.credits, plan.discount]), [
+      [1, 1, 1], [10, 10, 1], [20, 20, 1], [50, 50, 1], [100, 100, 0.99],
+      [200, 200, 0.98], [500, 500, 0.97], [1000, 1000, 0.97], [2000, 2000, 0.96], [5000, 5000, 0.95]
+    ]);
+    assert.equal(provider.request.credentials, "include");
+    assert.deepEqual(provider.request.cookieAuth, {
+      cookieName: "new_api_has_session",
+      refreshPath: "/api/user/auth/refresh",
+      accessTokenPath: "data.access_token",
+      expiresAtPath: "data.access_expires_at",
+      missingMessage: "未找到崇澈登录凭据，请先在当前 Chrome 配置文件登录后重试",
+      failureMessage: "崇澈登录态已失效，请在当前 Chrome 配置文件重新登录后重试"
+    });
+    assert.deepEqual(renewalFromProvider(provider), {
+      kind: "cookie",
+      cookieName: "new_api_has_session",
+      refreshPath: "/api/user/auth/refresh",
+      accessTokenPath: "data.access_token",
+      expiresAtPath: "data.access_expires_at",
+      missingMessage: "未找到崇澈登录凭据，请先在当前 Chrome 配置文件登录后重试",
+      failureMessage: "崇澈登录态已失效，请在当前 Chrome 配置文件重新登录后重试"
+    });
+  });
+});
+
 
 test("contains no dynamic imports in the extension service-worker source tree", () => {
   const visit = directory => {

@@ -1124,7 +1124,7 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "id": "chongcheapi",
       "name": "崇澈 API",
       "version": "0.1.0",
-      "description": "匿名采集 101 个模型、18 个分组；文本 token/长上下文/峰谷与图片质量档按美元计价。充值详情需登录，1:1 未验证。",
+      "description": "公开采集 101 个模型、18 个分组；充值档位需登录，使用 cookie 自动续期且不打开窗口。",
       "hosts": [
         "chongcheapi.com",
         "www.chongcheapi.com"
