@@ -147,7 +147,9 @@ function main() {
           console.log("  跳过：--skip-verify。这一版没有经过干净签出验证。");
           return;
         }
-        run("node", ["scripts/verify-clean.mjs"]);
+        // 升版本已经弄脏工作区，这里的脏文件正是发版自己的改动（第 4 步提交）。
+        // 干净签出验的是 HEAD，升版本只动版本号与产物索引，不影响测试结论。
+        run("node", ["scripts/verify-clean.mjs", "--dirty-ok"]);
       }
     ],
     ["提交扩展仓", () => {
