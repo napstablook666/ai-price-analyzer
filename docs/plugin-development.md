@@ -294,6 +294,7 @@ request: requestPolicy(ENDPOINT, {
 | `sccx` | `direct` | 否 | `cookie` |
 | `killai` | `page` | 否 | `cookie` |
 | `dstopology` | `direct` | 是 | `session-probe` |
+| `fun123` | `direct` | 是 | `refresh-token`（`pageAuth.refresh` 推导，待实测） |
 | `yuki` | `direct` | 是 | `session-probe` |
 | `cun` | `page` | 是 | `session-probe` |
 | `stellaisle-carpool` | `page` | 是 | `session-probe` |
@@ -301,7 +302,7 @@ request: requestPolicy(ENDPOINT, {
 | `all-in-one` / `hepingan` / `initapi` / `jiji` / `kelaode` | `page` | 是 | `refresh-token`（`pageAuth.refresh` 推导，待实测） |
 | `aiapi` / `leaflow` | `page` | 是 | 无声明 |
 
-`refresh-token` 那五个站没有手写 `renewal`：`request.pageAuth.refresh` 里已经写全了接口、键名与响应字段，`renewalFromProvider` 直接据此推导，插件目录零改动。它们的 `refresh_token` 在第一次采集页面时入仓，之后无头续期，不开标签页。因为响应字段是按仓里声明推出来的，真站若改字段名只会静默落到底兜 TTL，所以标「待实测」，实测通过再删掉这个标注。
+`refresh-token` 那六个站没有手写 `renewal`：`request.pageAuth.refresh` 里已经写全了接口、键名与响应字段，`renewalFromProvider` 直接据此推导，插件目录零改动。它们的 `refresh_token` 在第一次采集页面时入仓，之后无头续期，不开标签页。因为响应字段是按仓里声明推出来的，真站若改字段名只会静默落到底兜 TTL，所以标「待实测」，实测通过再删掉这个标注。
 
 「无声明」的两个只能靠页面自己续，凭据仓里状态停在 `unknown`；用户发现采不到时在面板点「打开站点」重登一次。给它们补声明是后续的事。
 

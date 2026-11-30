@@ -13,6 +13,7 @@ import {
   tokenSavePatch,
   applyPageRenewal
 } from "../src/core/renewal.js";
+import { sitePlugin as fun123SitePlugin } from "../src/site-plugins/providers/fun123.js";
 import { getStationCredential, setStationCredential } from "../src/shared/credentials.js";
 
 const NOW = 1800000000000;
@@ -559,6 +560,19 @@ test("页面续期声明换成无头 refresh-token 配置，三个响应键都�
   assert.equal(renewal.accessTokenPath, "data.access_token");
   assert.equal(renewal.refreshTokenPath, "data.refresh_token");
   assert.equal(renewal.expiresInPath, "data.expires_in");
+});
+
+test("fun123 插件声明 localStorage 登录态与 refresh-token 无头续期", () => {
+  const renewal = renewalFromProvider(fun123SitePlugin);
+  assert.equal(renewal.kind, "refresh-token");
+  assert.equal(renewal.refreshPath, "/api/v1/auth/refresh");
+  assert.equal(renewal.requestTokenKey, "refresh_token");
+  assert.equal(renewal.accessTokenPath, "data.access_token");
+  assert.equal(renewal.refreshTokenPath, "data.refresh_token");
+  assert.equal(renewal.expiresInPath, "data.expires_in");
+  assert.equal(fun123SitePlugin.request.pageAuth.source, "localStorage");
+  assert.equal(fun123SitePlugin.request.pageAuth.storageKey, "auth_token");
+  assert.equal(fun123SitePlugin.request.pageAuth.scheme, "Bearer");
 });
 
 test("没声明过期字段的站留空 expiresInPath，仍算可无头续期", () => {
