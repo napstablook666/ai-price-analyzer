@@ -53,12 +53,12 @@ function fetchFor(entry) {
   return async () => entry.response;
 }
 
-test("inventory uses 102/88/14/87 and excludes public-pricing", () => {
+test("inventory uses 103/89/14/88 and excludes public-pricing", () => {
   const result = inventory();
-  assert.equal(result.manifests, 102);
-  assert.equal(result.direct, 88);
+  assert.equal(result.manifests, 103);
+  assert.equal(result.direct, 89);
   assert.equal(result.page, 14);
-  assert.equal(result.directSitePlugins, 87);
+  assert.equal(result.directSitePlugins, 88);
   assert.deepEqual(result.excludedGeneric, ["public-pricing"]);
   assert.equal(directEntries().some(entry => entry.mode === "page"), false);
   assert.equal(directEntries().some(entry => entry.id === "public-pricing"), false);
