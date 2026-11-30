@@ -38,6 +38,7 @@ export const SITE_LOGOS = {
   "foxapi": "icons/sites/foxapi.png",
   "fuck-everyone": "icons/sites/fuck-everyone.svg",
   "fuelapi": "icons/sites/fuelapi.png",
+  "fun123": "icons/sites/fun123.svg",
   "hepingan": "icons/sites/hepingan.png",
   "hhapi": "icons/sites/hhapi.png",
   "hyperroute": "icons/sites/hyperroute.png",
