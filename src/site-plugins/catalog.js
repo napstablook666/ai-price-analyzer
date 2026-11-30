@@ -52,6 +52,7 @@ import { sitePlugin as xkrelayPlugin } from "./providers/xkrelay.js";
 import { sitePlugin as zerocatPlugin } from "./providers/zerocat.js";
 import { sitePlugin as axisPlugin } from "./providers/axis.js";
 import { sitePlugin as crabPlugin } from "./providers/crab.js";
+import { sitePlugin as fun123Plugin } from "./providers/fun123.js";
 import { sitePlugin as initapiPlugin } from "./providers/initapi.js";
 import { sitePlugin as abuapiPlugin } from "./providers/abuapi.js";
 import { sitePlugin as yescodePlugin } from "./providers/yescode.js";
@@ -98,6 +99,7 @@ import { sitePlugin as ifalsoPlugin } from "./providers/ifalso.js";
 import { sitePlugin as tokviPlugin } from "./providers/tokvi.js";
 import { sitePlugin as fastmodelPlugin } from "./providers/fastmodel.js";
 import { sitePlugin as puoaiPlugin } from "./providers/puoai.js";
+import { sitePlugin as chongcheapiPlugin } from "./providers/chongcheapi.js";
 import { sitePlugin as tokenjoyPlugin } from "./providers/tokenjoy.js";
 import { sitePlugin as su8Plugin } from "./providers/su8.js";
 import { sitePlugin as sucloudPlugin } from "./providers/sucloud.js";
@@ -176,6 +178,7 @@ export const SITE_PLUGIN_CATALOG = [
   entry("zerocat", "ZeroCat", "zero.cat", "direct", () => ({ sitePlugin: zerocatPlugin }), { hosts: ["zero.cat","www.zero.cat"], paths: ["/","/pricing","/console/topup"], description: "公开定价接口直连采集，67 个模型 11 个分组（倍率 0.04 ~ 1.5）；充值 1 元 = 1 美元额度" }),
   entry("axis", "元流 API", "api.axis.fan", "direct", () => ({ sitePlugin: axisPlugin }), { paths: ["/model-plaza"], description: "公开模型广场直连采集，按分组倍率折算美元单价，长上下文分档保留" }),
   entry("crab", "Crab-AI", "crab-ai.net", "direct", () => ({ sitePlugin: crabPlugin }), { paths: ["/model-plaza"], description: "公开模型广场直连采集，两个分组按倍率计价，含长上下文档" }),
+  entry("fun123", "fun123.ai", "fun123.ai", "direct", () => ({ sitePlugin: fun123Plugin }), { paths: ["/","/pricing","/model-plaza"], description: "匿名模型广场直连采集，19 个分组按倍率计价，含长上下文档与图片/视频模型；充值档位需登录未核验" }),
   entry("initapi", "初元 API", "initapi.ai", "page", () => ({ sitePlugin: initapiPlugin }), { paths: ["/model-plaza"], description: "模型广场要求登录，复用浏览器登录态，13 个分组按倍率计价，充值带阶梯赠送" }),
   entry("abuapi", "AbuAPI", "www.abuai.chat", "direct", () => ({ sitePlugin: abuapiPlugin }), { paths: ["/pricing","/console/topup"], description: "new-api 魔改站，245 个模型 24 个分组，含按次与表达式计费" }),
   entry("yescode", "YesCode", "co.yes.vg", "direct", () => ({ sitePlugin: yescodePlugin }), { paths: ["/model-plaza","/subscription"], description: "sub2api 变体，公开模型目录 61 个模型，自带倍率，另有按次出图" }),
@@ -222,6 +225,7 @@ export const SITE_PLUGIN_CATALOG = [
   entry("tokvi", "tokvi", "tokvi.net", "direct", () => ({ sitePlugin: tokviPlugin }), { paths: ["/","/pricing","/console/topup"], description: "公开 /api/pricing 直连采集，25 个在售模型、32 个分组（倍率 全 1），48 行（34 条 token、2 条按张、12 条按秒）、4 条表达式解析不出进未决，倍率 1 = $2/百万 token，充值 ¥7.3 = 1 美元额度" }),
   entry("fastmodel", "Fast Model", "fastmodel.top", "direct", () => ({ sitePlugin: fastmodelPlugin }), { paths: ["/","/pricing","/console/topup"], description: "公开 /api/pricing 直连采集，46 个在售模型、1 个分组（倍率 1），31 行（21 条 token、10 条按张/按次）、15 条表达式解析不出进未决，倍率 1 = $2/百万 token，充值 ¥7.3 = 1 美元额度" }),
   entry("puoai", "PuoAI", "puoai.com", "direct", () => ({ sitePlugin: puoaiPlugin }), { hosts: ["puoai.com","www.puoai.com"], paths: ["/","/pricing","/console/topup"], description: "公开 /api/pricing 直连采集，28 个在售模型、1 个分组（倍率 1），25 行（19 条 token、6 条按张）、3 条表达式解析不出进未决，倍率 1 = $2/百万 token，充值 ¥1 = 1 美元额度" }),
+  entry("chongcheapi", "崇澈 API", "chongcheapi.com", "direct", () => ({ sitePlugin: chongcheapiPlugin }), { hosts: ["chongcheapi.com","www.chongcheapi.com"], paths: ["/","/pricing","/dashboard","/console","/topup","/console/topup","/sign-in"], description: "匿名采集 101 个模型、18 个分组；文本 token/长上下文/峰谷与图片质量档按美元计价。充值详情需登录，1:1 未验证。" }),
   entry("tokenjoy", "TokenJoy", "tokenjoy.org", "direct", () => ({ sitePlugin: tokenjoyPlugin }), { hosts: ["tokenjoy.org","www.tokenjoy.org"], paths: ["/","/models","/pricing","/docs","/console"], description: "匿名 /api/models 直连采集：72 个模型按 4 个渠道（official / cuosor / kiro-power / kiro）分组，实付价已含每模型倍率；1 元人民币 = 1 美元额度，2 个未收录官方价的占位模型不进表" }),
   entry("su8", "SU8 Codes", "www.su8.codes", "direct", () => ({ sitePlugin: su8Plugin }), { hosts: ["www.su8.codes","su8.codes"], paths: ["/","/models","/pricing","/model/","/docs"], description: "匿名 /api/public/models 直连采集：34 个模型 68 条，13 个渠道各出一行，取站点标注的到手价（landed）；8 条按张出图；套餐更便宜但主价用按量价" }),
   entry("sucloud", "SuCloud", "sucloud.vip", "direct", () => ({ sitePlugin: sucloudPlugin }), { hosts: ["sucloud.vip","www.sucloud.vip"], paths: ["/pricing","/console/topup","/"], description: "公开 /api/pricing 直连采集，319 个模型 83 个分组（报文与 RelayRouter 同源）；充值 1 元 = 1 美元额度，面值越大越便宜（最高 7.5% 折扣）" }),

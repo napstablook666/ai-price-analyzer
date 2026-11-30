@@ -2914,6 +2914,37 @@ test("normalizes kelaode model-plaza USD pricing with group multipliers and long
   assert.equal(normalized.unpricedModels, undefined);
 });
 
+
+test("normalizes fun123 sub2api model-plaza USD pricing with group multipliers, tiers, and token-billed image", () => {
+  const fun123Fixture = JSON.parse(readFileSync(new URL("../test/fixtures/fun123-plaza.json", import.meta.url), "utf8"));
+  const normalized = normalizePricingPayload(fun123Fixture, "sub2api-model-plaza");
+  assert.equal(normalized.sourceFormat, "sub2api-model-plaza");
+  assert.deepEqual(normalized.group_ratio, { "Codex lite（特价福利）": 0.07, "Claude plus (精品)": 0.14, "ChatGPT 生图分组": 1, "Grok企业版": 0.14 });
+  assert.ok(normalized.data.every(model => model.price_currency === "USD"));
+
+  const astra = normalized.data.filter(model => model.model_name === "gpt-6-astra" && model.enable_groups.includes("Codex lite（特价福利）"));
+  assert.deepEqual(astra.map(model => model.tier_name), ["≤272K", ">272K"]);
+  assert.ok(Math.abs(astra[0].input_price - 0.7) < 1e-9);
+  assert.ok(Math.abs(astra[0].output_price - 3.5) < 1e-9);
+  assert.ok(Math.abs(astra[1].input_price - 1.4) < 1e-9);
+  assert.ok(Math.abs(astra[1].output_price - 5.25) < 1e-9);
+
+  const opus = normalized.data.find(model => model.model_name === "claude-opus-5-5");
+  assert.equal(opus.enable_groups[0], "Claude plus (精品)");
+  assert.ok(Math.abs(opus.input_price - 0.56) < 1e-9);
+  assert.ok(Math.abs(opus.output_price - 2.8) < 1e-9);
+  assert.ok(Math.abs(opus.cache_read_price - 0.028) < 1e-9);
+  assert.ok(Math.abs(opus.cache_write_1h_price - 1.12) < 1e-9);
+
+  const image = normalized.data.find(model => model.model_name === "gpt-image-2.5-sunburst" && model.enable_groups.includes("ChatGPT 生图分组"));
+  assert.ok(Math.abs(image.input_price - 5) < 1e-9);
+  assert.ok(Math.abs(image.cache_read_price - 1.25) < 1e-9);
+
+  // grok-imagine-video 在报文里 billing_mode=video 但价格全空，采集侧记为未出价。
+  assert.ok(normalized.unpricedModels.includes("Grok企业版:grok-imagine-video:default"));
+  assert.equal(normalized.invalidPricingValues, undefined);
+});
+
 test("normalizes fuck-everyone model-plaza token, image, and per-request pricing", () => {
   const unknown = normalizePricingPayload(fuckEveryoneFixture, "fuck-everyone-model-plaza");
   assert.equal(unknown.sourceFormat, "fuck-everyone-model-plaza");

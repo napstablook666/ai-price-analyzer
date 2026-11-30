@@ -589,6 +589,17 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "status": "active"
     },
     {
+      "id": "fun123",
+      "name": "fun123.ai",
+      "version": "0.1.0",
+      "description": "匿名模型广场直连采集，19 个分组按倍率计价，含长上下文档与图片/视频模型；充值档位需登录未核验",
+      "hosts": [
+        "fun123.ai"
+      ],
+      "needsCode": true,
+      "status": "active"
+    },
+    {
       "id": "initapi",
       "name": "初元 API",
       "version": "0.1.0",
@@ -1105,6 +1116,18 @@ export const PLUGIN_REGISTRY_SNAPSHOT = {
       "hosts": [
         "puoai.com",
         "www.puoai.com"
+      ],
+      "needsCode": true,
+      "status": "active"
+    },
+    {
+      "id": "chongcheapi",
+      "name": "崇澈 API",
+      "version": "0.1.0",
+      "description": "匿名采集 101 个模型、18 个分组；文本 token/长上下文/峰谷与图片质量档按美元计价。充值详情需登录，1:1 未验证。",
+      "hosts": [
+        "chongcheapi.com",
+        "www.chongcheapi.com"
       ],
       "needsCode": true,
       "status": "active"
