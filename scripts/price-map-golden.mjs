@@ -22,6 +22,7 @@ import { sitePlugin as poloaiPlugin } from "../src/site-plugins/providers/poloai
 import { sitePlugin as leaflowPlugin } from "../src/site-plugins/providers/leaflow.js";
 import { stellaislePlazaRows } from "../src/core/price-maps/stellaisle.js";
 import { sitePlugin as eapiPlugin } from "../src/site-plugins/providers/eapi.js";
+import { sitePlugin as chongcheapiPlugin } from "../src/site-plugins/providers/chongcheapi.js";
 
 const FIXTURES = new URL("../test/fixtures/", import.meta.url);
 const GOLDEN_DIR = new URL("../test/golden/", import.meta.url);
@@ -123,7 +124,14 @@ export const GOLDEN_CASES = Object.freeze([
     name: "relayo", base: "direct", fixture: "relayo-pricing.json",
     note: "acombcom.cn（站名 Relayo）2026-11-25 全量匿名报文；30 个模型 2 个分组，billing_mode=direct 给人民币每百万直价；17 条按 token、13 条按次（9 个出图按张）；2 个免费模型按 0 计费不参与比价",
     expectedUnresolved: ["hungerg-free", "gpt-6-luna-free"]
-  }
+  },
+  {
+    name: "chongcheapi", base: "tokenflux", fixture: "chongcheapi-pricing.json",
+    priceMap: chongcheapiPlugin.preset.adapter.priceMap,
+    decode: text => chongcheapiPlugin.request.decodeResponse(JSON.parse(text)),
+    note: "chongcheapi.com 2026-11-30 匿名 /api/pricing 全量101模型、18分组；覆盖 token/长上下文/峰谷/图片质量档，单独保留免费模型 0 价",
+    expectedUnresolved: []
+  },
 ]);
 
 // 暂时拿不到 fixture 的 base，理由必须写清楚。
