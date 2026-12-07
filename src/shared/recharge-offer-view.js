@@ -88,8 +88,8 @@ function offerMarkup(offer, kind) {
     ? `<a href="${escape(source)}" target="_blank" rel="noopener noreferrer">${escape(source)}</a>`
     : UNKNOWN;
   const issue = offer.issue ? `<p class="recharge-offer-issue">${escape(offer.issue)}</p>` : "";
-  const retained = success && success !== offer
-    ? `<p class="recharge-offer-retained">上次成功方案：${escape(date(success.collectedAt || success.checkedAt))}。本次失败只影响充值方案，模型价格仍按原流程显示。</p>`
+  const retained = success && attempt?.status !== "ok"
+    ? `<p class="recharge-offer-retained">上次成功方案：${escape(date(success.collectedAt || success.checkedAt))}。本次未更新充值方案，不影响模型价格采集。</p>`
     : "";
   return `<p class="recharge-offer-status" data-status="${escape(offer.status)}">${escape(statusLabel(offer))} · ${escape(offer.verification || "unverified")}</p>${issue}${retained}${detailList([
     ["充值金额 → 到账额度", escape(amounts)],

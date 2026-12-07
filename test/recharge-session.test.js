@@ -411,6 +411,7 @@ test("station configuration renders all persisted offer conditions and retains c
     const view = stationConfigHarness(saved);
     assert.match(view.html, /已采集，待核验/);
     assert.equal(evidenceValue(view.html, "最低充值"), "0");
+    assert.doesNotMatch(view.html, /本次未更新充值方案/);
     assert.equal(evidenceValue(view.html, "最高充值"), "900");
     assert.equal(evidenceValue(view.html, "提示"), "充值赠送说明");
     assert.match(evidenceValue(view.html, "赠送方式"), /amount|金额/);
@@ -427,6 +428,7 @@ test("station configuration renders all persisted offer conditions and retains c
       const html = stationConfigHarness(current).html;
       assert.match(html, status === "needsLogin" ? /需要登录/ : /失败/);
       assert.match(html, /上次成功|旧记录/);
+      assert.match(html, /本次未更新充值方案/);
       for (const [label, value] of Object.entries(original)) assert.equal(evidenceValue(html, label), value, `${status}: ${label}`);
       assert.notEqual(evidenceValue(html, "本次尝试"), evidenceValue(html, "采集成功"));
       assert.match(html, /模型价格/);
