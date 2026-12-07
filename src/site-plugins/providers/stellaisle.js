@@ -2,6 +2,7 @@
 
 import {
   requestPolicy,
+  rechargeOfferAux,
   STELLAISLE_PLAZA_ENDPOINT,
   STELLAISLE_PLAZA_GROUP_ENDPOINT,
   STELLAISLE_PRICING_ENDPOINT
@@ -54,6 +55,7 @@ const pluginSource = {
     adapter: { ...(stationInput.adapter || {}), kind: "stellaisle", endpoint: STELLAISLE_PRICING_ENDPOINT, method: "GET", responseFormat: "stellaisle" }
   }),
   mode: "direct",
+  openTemporaryPage: true,
   responseFormat: "stellaisle",
   authType: "none",
   rationale: "飓星API 的 /api/pricing 与分组广场都匿名可读，价格和分组倍率都不需要登录",
@@ -64,6 +66,11 @@ const pluginSource = {
   request: requestPolicy(() => STELLAISLE_PRICING_ENDPOINT, {
     credentials: "omit",
     aux: [
+      rechargeOfferAux({
+        endpoint: "/api/user/topup/info", format: "new-api", context: "page", credentials: "include",
+        pageAuth: { source: "localStorage", storageKey: "uid", header: "New-Api-User", missingMessage: "请先在当前 Chrome 配置文件登录飓星API后重试" },
+        pageHeaders: ["New-Api-User"]
+      }),
       { key: "groups", endpoint: STELLAISLE_PLAZA_ENDPOINT },
       {
         key: "groupPrices",

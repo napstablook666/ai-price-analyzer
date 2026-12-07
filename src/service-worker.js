@@ -23,7 +23,7 @@ import { normalizeProxyModelName } from "./core/matching.js";
 import { NORMALIZATION_VERSION } from "./core/normalizers.js";
 import { snapshotNeedsRefresh } from "./core/snapshot-policy.js";
 import { normalizeSettings, normalizeStation, usagePresetId } from "./shared/schema.js";
-import { getComparisonRevision, getLatestSnapshots, getSnapshots, getStations, getValue, putSnapshot, putStations, setValue } from "./shared/db.js";
+import { getComparisonRevision, getLatestSnapshots, getSnapshots, getStationRechargeOffers, getStations, getValue, putSnapshot, putStations, setValue } from "./shared/db.js";
 import { buildSettingsExport, parseSettingsExport } from "./core/settings-transfer.js";
 import { mergeStationSave } from "./core/station-save.js";
 import { clearStationRenewal, getModelAssistantKey, getStationCredential, getStationRenewal, listStationRenewals, removeStationCredential, setStationCredential, setModelAssistantKey, setStationRenewal } from "./shared/credentials.js";
@@ -482,14 +482,18 @@ export async function withPageFetch(station, preferredTabId, task) {
   });
 }
 
-async function collect(stationInput, preferredTabId) {
+export async function collect(stationInput, preferredTabId) {
   await ensureWorkspacePlugins();
   await loadSitePluginForStation(stationInput);
   const collection = resolveStationCollection(await stationWithCredentials(stationInput));
   const { station } = collection;
   const cookieAuth = providerForStation(station)?.request?.cookieAuth;
   if (cookieAuth && station.mode !== "page") return collectWithCookieAuth(station, collection, cookieAuth);
-  if (station.mode !== "page") return collectStation(station, { collection });
+  if (station.mode !== "page") {
+    const recharge = collection.request?.aux?.find(spec => spec?.purpose === "recharge" && spec.context === "page");
+    const pageFetch = recharge ? request => withPageFetch(station, preferredTabId, fetchPage => fetchPage(request)) : undefined;
+    return collectStation(station, { collection, pageFetch });
+  }
   return withPageFetch(station, preferredTabId, pageFetch => collectStation(station, { pageFetch, collection }));
 }
 
@@ -826,9 +830,10 @@ async function dashboard() {
     .map(snapshot => ({ stationId: snapshot.stationId, stationName: snapshot.stationName || stationsById.get(snapshot.stationId)?.name || snapshot.stationId, category: stationsById.get(snapshot.stationId)?.category || "paid", error: snapshot.error || "采集失败", collectedAt: snapshot.collectedAt }));
   const selectedComparisons = filterComparisonsByMode(comparisonResult.comparisons, savedSettings.comparisonMode);
   const authStatus = await authStatusForUi(comparisonStations);
+  const rechargeOffers = await getStationRechargeOffers(stations.map(station => station.id));
   // 面板打开就是一次「该检查了」的信号：不 await，别拖慢首屏。
   kickDueKeepalive();
-  return { stations, sitePlugins: sitePluginCatalogForStations(stations, { bundledVersion: bundledPluginVersion() }), snapshots: visibleSnapshots, stationErrors, references, settings: savedSettings, comparisons: selectedComparisons, summary: summarizeComparisons(selectedComparisons), stationIndexes: buildStationIndexes(selectedComparisons), refreshInProgress: Boolean(refreshAllTask || refreshReferencesTask), refreshScope: { comparisonMode: refresh.comparisonMode, comparisonLabel: refresh.comparisonLabel, stationCount: refresh.stationCount }, refreshPreflight, authStatus };
+  return { stations, sitePlugins: sitePluginCatalogForStations(stations, { bundledVersion: bundledPluginVersion() }), snapshots: visibleSnapshots, stationErrors, references, settings: savedSettings, comparisons: selectedComparisons, summary: summarizeComparisons(selectedComparisons), stationIndexes: buildStationIndexes(selectedComparisons), refreshInProgress: Boolean(refreshAllTask || refreshReferencesTask), refreshScope: { comparisonMode: refresh.comparisonMode, comparisonLabel: refresh.comparisonLabel, stationCount: refresh.stationCount }, refreshPreflight, authStatus, rechargeOffers };
 }
 
 // 采集定时器已下线，这里只清升级残留，避免旧 alarm 继续触发。

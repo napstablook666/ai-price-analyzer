@@ -77,14 +77,14 @@ function openDatabase() {
   });
 }
 
-async function withStore(storeName, mode, callback) {
+async function withStores(storeNames, mode, callback) {
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
     let result;
     let transaction;
     try {
-      transaction = db.transaction(storeName, mode);
-      result = callback(transaction.objectStore(storeName));
+      transaction = db.transaction(storeNames, mode);
+      result = callback(transaction);
     } catch (error) {
       db.close();
       reject(error);
@@ -94,6 +94,10 @@ async function withStore(storeName, mode, callback) {
     transaction.onerror = () => { db.close(); reject(transaction.error || new Error("IndexedDB transaction failed")); };
     transaction.onabort = () => { db.close(); reject(transaction.error || new Error("IndexedDB transaction aborted")); };
   });
+}
+
+function withStore(storeName, mode, callback) {
+  return withStores(storeName, mode, transaction => callback(transaction.objectStore(storeName)));
 }
 
 export async function getValue(key, fallback = null) {
@@ -117,7 +121,12 @@ export async function putStations(stations) {
   try {
     const current = await getStations();
     const wanted = new Set(stations.map(station => station.id));
-    for (const station of current) if (!wanted.has(station.id)) await withStore("stations", "readwrite", store => requestToPromise(store.delete(station.id)));
+    for (const station of current) if (!wanted.has(station.id)) {
+      await withStores(["stations", "kv"], "readwrite", transaction => Promise.all([
+        requestToPromise(transaction.objectStore("stations").delete(station.id)),
+        requestToPromise(transaction.objectStore("kv").delete(`recharge-offer:${station.id}`))
+      ]));
+    }
     for (const station of stations) await withStore("stations", "readwrite", store => requestToPromise(store.put(redactStation(station))));
   } finally {
     comparisonRevision++;
@@ -166,18 +175,35 @@ export async function getLatestSnapshots(stationIds, isUsable = () => true) {
 
 export function putSnapshot(snapshot) {
   if (!isValidSnapshot(snapshot)) throw new Error("快照格式不正确");
-  return withStore("snapshots", "readwrite", store => new Promise((resolve, reject) => {
-    const request = store.put(snapshot);
-    request.onerror = () => reject(request.error || new Error("Unable to save snapshot"));
-    request.onsuccess = () => {
+  const offer = snapshot.rechargeOffer;
+  return withStores(offer ? ["snapshots", "kv"] : "snapshots", "readwrite", transaction => {
+    const store = transaction.objectStore("snapshots");
+    const save = requestToPromise(store.put(snapshot)).then(() => {
       comparisonRevision++;
       const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
-      Promise.all([
+      return Promise.all([
         pruneSnapshots(store.index("collectedAt"), IDBKeyRange.upperBound(cutoff), value => Number(value.collectedAt) < cutoff),
         pruneSnapshots(store.index("collectedAt"), IDBKeyRange.lowerBound(""), value => Number.isFinite(Number(value.collectedAt)) && Number(value.collectedAt) < cutoff)
-      ]).then(resolve, reject);
-    };
-  }));
+      ]);
+    });
+    if (!offer) return save;
+    const evidence = transaction.objectStore("kv");
+    const key = `recharge-offer:${snapshot.stationId}`;
+    const update = requestToPromise(evidence.get(key)).then(previous => {
+      const lastAttempt = !previous?.lastAttempt || offer.checkedAt >= previous.lastAttempt.checkedAt ? offer : previous.lastAttempt;
+      const lastSuccess = offer.status === "ok" && (!previous?.lastSuccess || offer.checkedAt >= previous.lastSuccess.checkedAt)
+        ? offer : previous?.lastSuccess || null;
+      return requestToPromise(evidence.put({ lastAttempt, lastSuccess }, key));
+    });
+    return Promise.all([save, update]);
+  });
+}
+
+export function getStationRechargeOffers(stationIds) {
+  const ids = [...new Set(stationIds)];
+  if (!ids.length) return Promise.resolve({});
+  return withStore("kv", "readonly", store => Promise.all(ids.map(async id => [id, await requestToPromise(store.get(`recharge-offer:${id}`)) || null]))
+    .then(entries => Object.fromEntries(entries)));
 }
 
 

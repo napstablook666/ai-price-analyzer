@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { collectStation } from "../src/core/collectors.js";
 import { resolveStationCollection } from "../src/core/request-strategy.js";
-import { cookiePageAuth, localStoragePageAuth, rechargeOfferAux } from "../src/core/provider-registry.js";
+import { cookiePageAuth, localStoragePageAuth, rechargeOfferAux, registerSiteProvider, unregisterSiteProvider } from "../src/core/provider-registry.js";
+import { getLatestSnapshots, getStationRechargeOffers, putSnapshot, putStations } from "../src/shared/db.js";
+import { buildComparisonRows } from "../src/core/pricing.js";
+import { normalizeStation } from "../src/shared/schema.js";
+import { PAGE_RUNTIME_FETCH_TYPE } from "../src/core/bridge-protocol.js";
+import { loadSitePlugins } from "../src/site-plugins/loader.js";
 
 const newApi = JSON.parse(readFileSync(new URL("./fixtures/recharge-new-api.json", import.meta.url)));
 const sub2 = JSON.parse(readFileSync(new URL("./fixtures/recharge-sub2api.json", import.meta.url)));
@@ -160,4 +165,189 @@ test("public direct price remains available when the optional page recharge sess
   assert.equal(snapshot.normalized.data.length, 1);
   assert.equal(snapshot.rechargeOffer.status, "failed");
   assert.equal(snapshot.rechargeOffer.issue, "page-context-unavailable");
+});
+
+
+// 外部边界：每次调用都重新打开连接，数据留在相同的浏览器存储里。
+async function withBrowserBoundary(callback, { existingTabs = [] } = {}) {
+  const previous = Object.fromEntries(["chrome", "indexedDB", "IDBKeyRange", "fetch"].map(key => [key, globalThis[key]]));
+  const stores = { kv: new Map(), stations: new Map(), snapshots: new Map() };
+  const transactions = [], directRequests = [], pageRequests = [], created = [], removed = [];
+  const local = {};
+  const request = operation => {
+    const result = {};
+    queueMicrotask(() => { result.result = structuredClone(operation()); result.onsuccess?.(); });
+    return result;
+  };
+  const database = {
+    close() {},
+    transaction(names) {
+      transactions.push(names);
+      const transaction = {
+        objectStore(name) {
+          const map = stores[name];
+          return {
+            get(key) { return request(() => map.get(key)); },
+            getAll() { return request(() => [...map.values()]); },
+            put(value, key) { return request(() => { map.set(name === "kv" ? key : value.id, structuredClone(value)); }); },
+            delete(key) { return request(() => map.delete(key)); },
+            index(index) {
+              return {
+                openCursor(query = null, direction = "next") {
+                  const rows = [...map.values()].filter(value => !query || (query.type === "upper" ? value[index] < query.value : value[index] >= query.value))
+                    .sort((a, b) => a[index] - b[index]);
+                  if (direction === "prev") rows.reverse();
+                  const result = {};
+                  let position = 0;
+                  const emit = () => queueMicrotask(() => {
+                    const value = rows[position];
+                    result.result = value ? { value: structuredClone(value), continue() { position++; emit(); }, delete() { map.delete(value.id); } } : null;
+                    result.onsuccess?.();
+                  });
+                  emit();
+                  return result;
+                }
+              };
+            }
+          };
+        }
+      };
+      setTimeout(() => transaction.oncomplete?.(), 0);
+      return transaction;
+    }
+  };
+  let listener;
+  const event = { addListener() {}, removeListener() {} };
+  const tabs = new Map(existingTabs.map(tab => [tab.id, tab]));
+  const boundary = { stores, transactions, directRequests, pageRequests, created, removed, local, pageResult: response(newApi), cookie: { value: "fixture-cookie" } };
+  const storage = {
+    async get(key) { return { [key]: structuredClone(local[key]) }; },
+    async set(values) { Object.assign(local, structuredClone(values)); },
+    async remove(key) { delete local[key]; }
+  };
+  globalThis.indexedDB = { open() { const result = { result: database }; queueMicrotask(() => result.onsuccess?.()); return result; } };
+  globalThis.IDBKeyRange = { upperBound(value) { return { type: "upper", value }; }, lowerBound(value) { return { type: "lower", value }; } };
+  globalThis.fetch = async (url, options) => {
+    directRequests.push({ url, ...options });
+    const body = url.endsWith("/refresh") ? { access_token: "fixture-cookie-access", expires_at: Date.now() / 1000 + 3600 } : url.includes("/checkout") ? newApi : pricing;
+    return { ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => body };
+  };
+  globalThis.chrome = {
+    runtime: { onMessage: { addListener(fn) { listener = fn; } }, onStartup: event, onInstalled: event, getURL: path => `chrome-extension://test/${path}`, sendMessage() {} },
+    alarms: { getAll: async () => [], clear: async () => true, create() {}, onAlarm: event },
+    storage: { local: storage },
+    cookies: { get: async () => boundary.cookie },
+    declarativeNetRequest: { updateSessionRules: async () => {} },
+    tabs: {
+      onUpdated: event, onRemoved: event,
+      query: async () => [...tabs.values()],
+      get: async id => tabs.get(id),
+      async create(options) { const tab = { id: 100 + created.length, url: options.url, status: "complete" }; tabs.set(tab.id, tab); created.push(tab); return tab; },
+      async remove(id) { removed.push(id); tabs.delete(id); },
+      sendMessage(id, message, callback) { if (message.type === PAGE_RUNTIME_FETCH_TYPE) pageRequests.push(message.request); callback({ ok: true, response: boundary.pageResult }); }
+    },
+    scripting: { executeScript: async () => [{ result: { current: true, version: 999 } }] }
+  };
+  boundary.send = (type, payload = {}) => new Promise(resolve => listener({ type, ...payload }, {}, resolve));
+  try { await callback(boundary); }
+  finally {
+    for (const [key, value] of Object.entries(previous)) if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
+  }
+}
+
+let workerSequence = 0;
+test("saved recharge offers survive new DB connections, failures and late completions, and leave pricing unchanged", async () => {
+  await withBrowserBoundary(async ({ stores }) => {
+    const snapshot = await collectOffer(newApi);
+    const now = Date.now();
+    snapshot.id = "success";
+    snapshot.rechargeOffer.checkedAt = snapshot.rechargeOffer.collectedAt = now - 3000;
+    await putSnapshot(snapshot);
+    const first = (await getStationRechargeOffers([snapshot.stationId]))[snapshot.stationId].lastSuccess;
+    assert.equal(first.channels[1].feeRate, 0.01);
+    const failure = { ...snapshot.rechargeOffer, status: "needsLogin", checkedAt: now, collectedAt: null, issue: "auth-401" };
+    await putSnapshot({ ...snapshot, id: "failed", rechargeOffer: failure });
+    await putSnapshot({ ...snapshot, id: "older", rechargeOffer: { ...first, checkedAt: now - 4000 } });
+    const stored = (await getStationRechargeOffers([snapshot.stationId]))[snapshot.stationId];
+    assert.deepEqual(stored.lastSuccess, first);
+    assert.deepEqual(stored.lastAttempt, failure);
+    assert.equal(stored.lastSuccess.collectedAt, now - 3000);
+    assert.doesNotMatch(JSON.stringify(stored), /redact-me|access_token|balance|orders/);
+    const saved = await getLatestSnapshots([snapshot.stationId]);
+    assert.equal(saved[0].normalized.data.length, 1);
+    const station = normalizeStation({ ...prepared().station, priceCurrency: "USD", rechargeRate: 1, rechargeRateVerified: true });
+    const competitor = normalizeStation({ ...station, id: "competitor", rechargeRate: 2 });
+    for (const rate of [6.6, 7.3]) {
+      const inputs = { stations: [station, competitor], references: { exchangeRate: rate, models: [] }, usage: { calls: 100, inputTokens: 1000, outputTokens: 1000 } };
+      const snapshots = [snapshot, { ...snapshot, stationId: competitor.id, id: "competitor" }];
+      const baseline = buildComparisonRows({ ...inputs, snapshots: snapshots.map(({ rechargeOffer, ...plain }) => plain) });
+      const actual = buildComparisonRows({ ...inputs, snapshots });
+      assert.ok(actual.length > 0);
+      assert.deepEqual(actual, baseline);
+    }
+    stores.stations.set(station.id, station);
+    await putStations([]);
+    assert.equal((await getStationRechargeOffers([station.id]))[station.id], null);
+  });
+});
+
+test("production collect wiring reuses a user page or cleans only its temporary recharge page", async () => {
+  for (const userPage of [false, true]) {
+    await withBrowserBoundary(async boundary => {
+      const worker = await import(`../src/service-worker.js?recharge-session=${workerSequence++}`);
+      registerSiteProvider({
+        id: "recharge-wiring", matches: context => context.hostname === "recharge.example", openTemporaryPage: true,
+        request: { ...prepared().request, endpointCandidates: "configured", aux: [rechargeOfferAux({ endpoint: "/checkout", format: "new-api", context: "page", credentials: "include", pageAuth: cookiePageAuth() })] }
+      });
+      try {
+        const result = await boundary.send("TEST_STATION", { station: prepared().station });
+        assert.equal(result.ok, true, result.error);
+        assert.equal(result.data.snapshot.rechargeOffer.status, "ok");
+        assert.equal(boundary.directRequests.length, 1);
+        assert.equal(boundary.directRequests[0].credentials, "omit");
+        assert.equal(boundary.pageRequests[0].credentials, "include");
+        assert.equal(boundary.pageRequests[0].pageAuth.stationId, "recharge-session");
+        assert.equal(boundary.created.length, userPage ? 0 : 1);
+        assert.deepEqual(boundary.removed, userPage ? [] : [100]);
+        boundary.pageResult = response({}, 401);
+        const expired = await worker.collect(prepared().station);
+        assert.equal(expired.normalized.data.length, 1);
+        assert.equal(expired.rechargeOffer.status, "needsLogin");
+      } finally { unregisterSiteProvider("recharge-wiring"); }
+    }, { existingTabs: userPage ? [{ id: 9, url: "https://recharge.example/account", status: "complete" }] : [] });
+  }
+});
+
+test("cookie refresh credentials are shared with recharge after worker reconstruction", async () => {
+  await withBrowserBoundary(async boundary => {
+    let worker = await import(`../src/service-worker.js?recharge-session=${workerSequence++}`);
+    registerSiteProvider({
+      id: "recharge-cookie", matches: context => context.hostname === "recharge.example",
+      request: { ...prepared().request, endpointCandidates: "configured", cookieAuth: { cookieName: "session", refreshPath: "/refresh", accessTokenPath: "access_token", expiresAtPath: "expires_at" } }
+    });
+    try {
+      for (let round = 0; round < 2; round++) {
+        const snapshot = await worker.collect(prepared().station);
+        assert.equal(snapshot.rechargeOffer.status, "ok");
+        worker = await import(`../src/service-worker.js?recharge-session=${workerSequence++}`);
+      }
+      assert.equal(boundary.directRequests.filter(request => request.url.endsWith("/refresh")).length, 1);
+      assert.ok(boundary.directRequests.filter(request => request.url.includes("/checkout")).every(request => request.headers.Authorization === "Bearer fixture-cookie-access"));
+    } finally { unregisterSiteProvider("recharge-cookie"); }
+  });
+});
+
+test("first deployed recharge declarations keep public prices anonymous and inherit Jiji page auth", async () => {
+  const [stella, jiji] = await loadSitePlugins(["stellaisle", "jiji"]);
+  const stellaOffer = stella.request.aux.find(spec => spec.purpose === "recharge");
+  assert.equal(stella.preset.mode, "direct");
+  assert.equal(stella.preset.auth.type, "none");
+  assert.equal(stella.request.credentials, "omit");
+  assert.equal(stellaOffer.endpoint, "/api/user/topup/info");
+  assert.equal(stellaOffer.pageAuth.header, "New-Api-User");
+  const jijiOffer = jiji.request.aux.find(spec => spec.purpose === "recharge");
+  assert.equal(jijiOffer.endpoint, "/api/v1/payment/checkout-info");
+  assert.equal(jijiOffer.pageAuth, undefined);
+  assert.ok(jijiOffer.pageHeaders.includes("Authorization"));
+  assert.ok(jiji.request.pageAuth.refresh);
 });

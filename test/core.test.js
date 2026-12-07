@@ -34,7 +34,7 @@ import {
 } from "../src/core/bridge-protocol.js";
 import { ensurePageBridge, findOrOpenPageTab, resetContentBridge, selectPageTab } from "../src/core/page-tabs.js";
 import { inferStationAdapter } from "../src/core/adapters.js";
-import { getComparisonRevision, getLatestSnapshots, getSnapshots, getStations, putSnapshot, putStations, redactStation } from "../src/shared/db.js";
+import { getComparisonRevision, getLatestSnapshots, getSnapshots, getStationRechargeOffers, getStations, putSnapshot, putStations, redactStation } from "../src/shared/db.js";
 import { addProviderStationPresets } from "../src/core/station-presets.js";
 import { runWithConcurrency, withKeyedLock } from "../src/core/concurrency.js";
 import { runRefreshAll } from "../src/core/refresh-scheduler.js";
@@ -1156,15 +1156,30 @@ async function withSnapshotDb(initialSnapshots, callback) {
   const previousIndexedDb = globalThis.indexedDB;
   const previousKeyRange = globalThis.IDBKeyRange;
   const snapshots = structuredClone(initialSnapshots);
+  const values = new Map();
+  const transactions = [];
   const compareKeys = (left, right) => {
     if (typeof left !== typeof right) return typeof left === "number" ? -1 : 1;
     return typeof left === "number" ? left - right : String(left).localeCompare(String(right));
   };
   const database = {
     close() {},
-    transaction() {
+    transaction(names) {
+      transactions.push(names);
       const transaction = {
-        objectStore() {
+        objectStore(name) {
+          if (name === "kv") {
+            const request = operation => {
+              const result = {};
+              queueMicrotask(() => { result.result = structuredClone(operation()); result.onsuccess?.(); });
+              return result;
+            };
+            return {
+              get(key) { return request(() => values.get(key)); },
+              put(value, key) { return request(() => values.set(key, structuredClone(value))); },
+              delete(key) { return request(() => values.delete(key)); }
+            };
+          }
           return {
             getAll() {
               const request = {};
@@ -1227,7 +1242,7 @@ async function withSnapshotDb(initialSnapshots, callback) {
     upperBound(value) { return { type: "upper", value }; },
     lowerBound(value) { return { type: "lower", value }; }
   };
-  try { return await callback(snapshots); }
+  try { return await callback(snapshots, { values, transactions }); }
   finally {
     if (previousIndexedDb === undefined) delete globalThis.indexedDB;
     else globalThis.indexedDB = previousIndexedDb;
@@ -1235,6 +1250,21 @@ async function withSnapshotDb(initialSnapshots, callback) {
     else globalThis.IDBKeyRange = previousKeyRange;
   }
 }
+
+test("recharge evidence shares the snapshot transaction while legacy snapshots retain one store", async () => {
+  const now = Date.now();
+  const snapshot = { id: "legacy", stationId: "s", collectedAt: now, normalized: { data: [] } };
+  await withSnapshotDb([], async (snapshots, { values, transactions }) => {
+    await putSnapshot(snapshot);
+    assert.equal(transactions[0], "snapshots");
+    assert.equal(values.size, 0);
+    const offer = { schemaVersion: 1, status: "ok", checkedAt: now, collectedAt: now, verification: "unverified" };
+    await putSnapshot({ ...snapshot, id: "with-offer", rechargeOffer: offer });
+    assert.deepEqual(transactions[1], ["snapshots", "kv"]);
+    assert.deepEqual((await getStationRechargeOffers(["s"])).s.lastSuccess, offer);
+    assert.equal(snapshots.length, 2);
+  });
+});
 test("parses OpenRouter token and image prices", () => {
   const [model] = parseOpenRouterData({ data: [{
     id: "openai/gpt-4o",
