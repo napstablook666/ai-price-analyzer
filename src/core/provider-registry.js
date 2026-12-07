@@ -142,6 +142,7 @@ export function requestPolicy(endpoint, options = {}) {
     query: options.query || null,
     pageAuth: options.pageAuth || null,
     cookieAuth: options.cookieAuth || null,
+    sessionReuse: options.sessionReuse || null,
     // 无头续期声明：没写 cookieAuth 的站（做不了 cookie 换 token）靠它告诉
     // service worker 怎么探活。schema 见 core/renewal.js 的 normalizeRenewal。
     renewal: options.renewal || null,
@@ -173,7 +174,8 @@ export function rechargeOfferAux(options = {}) {
     context,
     ...(credentials ? { credentials } : {}),
     ...(options.pageAuth ? { pageAuth: options.pageAuth } : {}),
-    pageHeaders: Array.isArray(options.pageHeaders) ? options.pageHeaders.filter(value => typeof value === "string") : []
+    ...(options.sessionReuse ? { sessionReuse: String(options.sessionReuse) } : {}),
+    ...(Array.isArray(options.pageHeaders) ? { pageHeaders: options.pageHeaders.filter(value => typeof value === "string") } : {})
   };
 }
 

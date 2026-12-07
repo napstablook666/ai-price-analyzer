@@ -23,7 +23,7 @@ const pluginSource = defineSitePlugin({
   adapter: { kind: "aiapi-model-catalog", endpoint: AIAPI_MODEL_CATALOG_ENDPOINT, method: "GET", responseFormat: AIAPI_MODEL_CATALOG_FORMAT },
   endpoint: AIAPI_MODEL_CATALOG_ENDPOINT,
   credentials: "include",
-  requestOptions: { priceKeys: AIAPI_PRICE_KEYS, pageAuth: cookiePageAuth() },
+  requestOptions: { priceKeys: AIAPI_PRICE_KEYS, pageAuth: cookiePageAuth(), sessionReuse: "使用当前浏览器的登录 Cookie；尚无经核实的后台探活或续期接口。" },
   rationale: "AIAPI 通过已登录页面读取模型价格",
   extras: { openTemporaryPage: true },
 });

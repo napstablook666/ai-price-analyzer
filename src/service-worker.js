@@ -1,6 +1,7 @@
 import { collectStation, createPageFetch } from "./core/collectors.js";
-import { DEFAULT_COOKIE_TTL_MS, applyPageRenewal, probeFieldNames, renewalFromProvider, renewStationAuth, tokenSavePatch } from "./core/renewal.js";
+import { DEFAULT_COOKIE_TTL_MS, applyPageRenewal, renewalFromProvider, renewStationAuth, tokenSavePatch } from "./core/renewal.js";
 import { applyKeepaliveResult, authConfirmedFromRenewal, KEEPALIVE_ALARM_PREFIX, dueStationIds, keepaliveAlarmName, planKeepalive, planKeepaliveSweeps, resolveSweepStationIds } from "./core/auth-keepalive.js";
+import { authCapabilityStatusForStation } from "./core/auth-capabilities.js";
 import { PAGE_WINDOW_AUTH_RENEWAL_TYPE } from "./core/bridge-protocol.js";
 import { modelAliasesForStations, prepareStationInput, providerForStation } from "./core/provider-registry.js";
 import { buildStationRequest, resolveStationCollection } from "./core/request-strategy.js";
@@ -200,18 +201,6 @@ async function collectWithCookieAuth(station, collection, cookieAuth) {
   }
 }
 
-// 面板的登录态来自凭据仓，不再靠每轮开标签页现探：仓里有 ok 就是 ok，
-// 保活失败会把它推成 unknown / needsLogin，面板跟着变。
-function authStatusMissingField(renewal, renewalKind, saved) {
-  if (renewalKind !== "session-probe") return null;
-  // 探活头认哪个字段由 core 统一判（跟粘令牌存哪一格是同一个问题），别在 SW 里再抄一份正则。
-  const fields = probeFieldNames(renewal);
-  if (!fields.has("identity")) return null;
-  const identity = String(saved?.identity || "").trim();
-  return identity ? null : "identity";
-}
-
-
 async function authStatusForUi(stations) {
   const [storedRows, alarms] = await Promise.all([
     listStationRenewals(),
@@ -222,27 +211,10 @@ async function authStatusForUi(stations) {
   const rows = [];
   for (const station of stations) {
     const provider = providerForStation(station);
-    const renewal = renewalFromProvider(provider);
-    const pageAuth = Boolean(provider?.request?.pageAuth || provider?.request?.credentials === "include");
-    if (!renewal && !pageAuth) continue;
     const saved = stored.get(station.id) || {};
-    const renewalKind = renewal?.kind || (pageAuth ? "page" : "cookie");
     const alarm = alarmByName.get(keepaliveAlarmName(station.id));
-    const nextCheckAt = Number(alarm?.scheduledTime) > 0 ? Math.floor(Number(alarm.scheduledTime)) : null;
-    rows.push({
-      stationId: station.id,
-      stationName: station.name || station.id,
-      baseUrl: String(station.baseUrl || ""),
-      status: String(saved.status || "unknown"),
-      // 续期能力以插件声明为准，声明不到就说明只能靠页面，面板上要能看出区别。
-      renewalKind,
-      missingField: authStatusMissingField(renewal, renewalKind, saved),
-      expiresAt: Number(saved.expiresAt) > 0 ? Number(saved.expiresAt) : null,
-      lastCheckedAt: Number(saved.lastCheckedAt) > 0 ? Number(saved.lastCheckedAt) : null,
-      lastRenewedAt: Number(saved.lastRenewedAt) > 0 ? Number(saved.lastRenewedAt) : null,
-      nextCheckAt,
-      renewFailures: Number(saved.renewFailures) > 0 ? Math.floor(Number(saved.renewFailures)) : 0
-    });
+    const row = authCapabilityStatusForStation(station, provider, saved, alarm?.scheduledTime);
+    if (row) rows.push(row);
   }
   // 面板按站名排：仓里的顺序跟着采集写入走，不排会每轮跳。
   return rows.sort((left, right) => left.stationName.localeCompare(right.stationName, "zh-CN"));

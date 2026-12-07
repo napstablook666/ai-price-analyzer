@@ -69,6 +69,7 @@ const pluginSource = {
       rechargeOfferAux({
         endpoint: "/api/user/topup/info", format: "new-api", context: "page", credentials: "include",
         pageAuth: { source: "localStorage", storageKey: "uid", header: "New-Api-User", missingMessage: "请先在当前 Chrome 配置文件登录飓星API后重试" },
+        sessionReuse: "充值需要当前浏览器会话及用户 ID；只在采集时复用，模型价格仍公开读取。",
         pageHeaders: ["New-Api-User"]
       }),
       { key: "groups", endpoint: STELLAISLE_PLAZA_ENDPOINT },

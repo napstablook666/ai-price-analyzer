@@ -153,7 +153,7 @@ const pluginSource = {
   preset,
   rationale: "复用项目页面 HttpOnly cookie；全量模型目录关联独立计费价格，拒绝用公开精选页或历史价格补缺。",
   request: requestPolicy(() => MODELS_ENDPOINT, {
-    credentials: "include", pageAuth: cookiePageAuth(), skipCapture: true,
+    credentials: "include", pageAuth: cookiePageAuth(), sessionReuse: "复用项目页面的 HttpOnly Cookie；尚无经核实的后台探活或续期接口。", skipCapture: true,
     aux: [{ key: "prices", endpoint: PRICES_ENDPOINT }], decodeResponse: decodePricing
   })
 };

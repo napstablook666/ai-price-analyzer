@@ -30,7 +30,7 @@ const pluginSource = {
   openTemporaryPage: true,
   rationale: "NexaVlinks 通过已登录页面读取模型渠道",
   preset,
-  request: requestPolicy(() => NEXA_CHANNEL_CATALOG_ENDPOINT, { credentials: "include" })
+  request: requestPolicy(() => NEXA_CHANNEL_CATALOG_ENDPOINT, { credentials: "include", sessionReuse: "复用已登录页面的 Cookie 读取模型渠道；尚无经核实的后台探活或续期接口。" })
 };
 
 const MODEL_ALIASES = [];
