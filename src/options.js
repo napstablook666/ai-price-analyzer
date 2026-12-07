@@ -2,6 +2,7 @@ import { cloneDefaultStation, convertRechargeAmount, currentSiteOrigin, normaliz
 import { DEFAULT_MAGPIE_SYNC_INTERVAL_MINUTES, MAGPIE_SYNC_INTERVAL_OPTIONS, magpieSyncLabel } from "./core/magpie-usage.js";
 import { exchangeRateInfo } from "./core/exchange-rate.js";
 import { callService, escapeHtml, hydrateIcons, icon, onAssistProgress, onRefreshProgress, toast } from "./shared/ui.js";
+import { renderRechargeOfferEvidence } from "./shared/recharge-offer-view.js";
 import { siteLogoUrl } from "./shared/site-icon.js";
 import { initCardCollapse } from "./shared/collapse.js";
 import { initTopMenu } from "./shared/menu.js";
@@ -13,7 +14,7 @@ import { applyUpdate, isExtensionDirectory, restoreBackup } from "./core/self-up
 import { OPTIONS_HTML_IDS } from "./dom-contract.js";
 import { assertDomContract, makeQuery } from "./core/dom-guard.js";
 
-const state = { stations: [], sitePlugins: [], settings: null, references: {}, pluginWorkspace: null, stationSourceTabIds: new Map(), configStationId: null, pendingStation: null, previewRequestId: 0, registryFilter: "all", registryPage: 0, registryPageSize: 20, registrySelected: new Set(), registryAnchorId: "", expandedRegistryId: "", installedOrder: [], installedSelectable: new Set(), installedSelected: new Set(), installedAnchorId: "", registryOrder: [], expandedInstalledId: "", assistantFilter: "all", assistantPage: 0, assistantPageSize: 20, update: null };
+const state = { stations: [], sitePlugins: [], settings: null, references: {}, rechargeOffers: {}, pluginWorkspace: null, stationSourceTabIds: new Map(), configStationId: null, pendingStation: null, previewRequestId: 0, registryFilter: "all", registryPage: 0, registryPageSize: 20, registrySelected: new Set(), registryAnchorId: "", expandedRegistryId: "", installedOrder: [], installedSelectable: new Set(), installedSelected: new Set(), installedAnchorId: "", registryOrder: [], expandedInstalledId: "", assistantFilter: "all", assistantPage: 0, assistantPageSize: 20, update: null };
 // 页面一打开就核契约：缺的节点一次列全，不再等到切到某个视图才在别处炸。
 assertDomContract("options.html", OPTIONS_HTML_IDS);
 const $ = makeQuery("options.html", OPTIONS_HTML_IDS);
@@ -1168,6 +1169,7 @@ function collectConfigStation() {
 
 function fillStationConfigDialog(station) {
   $("#station-config-title").textContent = `站点配置 · ${station.name || stationHostName(station.baseUrl) || "未命名站点"}`;
+  renderRechargeOfferEvidence($("#config-recharge-evidence-body"), state.rechargeOffers?.[station.id]);
   $("#config-station-host").textContent = station.baseUrl || "";
   $("#config-station-name").value = station.name || "";
   const auth = station.auth || {};
@@ -1232,6 +1234,7 @@ async function saveStationConfig() {
       billingProfile: collected.billingProfile
     });
     await persistStations();
+    await refreshRechargeEvidence();
     renderStations();
     $("#station-config-dialog").close();
     toast("站点配置已保存");
@@ -1284,6 +1287,7 @@ async function testConfigStation() {
     if (!["success", "partial"].includes(snapshot.status)) throw new Error(snapshot.error || "连接失败");
     updateStationQueryStatus({ stationId: collected.id, stationName: collected.name, status: snapshot.status, modelCount: snapshot.normalized?.data?.length || 0, durationMs: Date.now() - startedAt, error: snapshot.status === "partial" ? partialSnapshotMessage(snapshot) : "" });
     toast(snapshot.status === "partial" ? `连接成功，但${partialSnapshotMessage(snapshot)}` : `连接成功：${snapshot.normalized.data.length} 个模型`);
+    await refreshRechargeEvidence();
   } catch (error) {
     updateStationQueryStatus({ stationId: collected.id, stationName: collected.name, status: "error", error: error.message || String(error), durationMs: Date.now() - startedAt });
     toast(error.message || String(error));
@@ -1328,6 +1332,7 @@ async function refreshStation(stationId) {
     const modelCount = snapshot.normalized?.data?.length || 0;
     updateStationQueryStatus({ stationId: station.id, stationName: station.name, status, modelCount, durationMs: Date.now() - startedAt, error: snapshot.error || (status === "partial" ? partialSnapshotMessage(snapshot) : "") });
     toast(status === "success" ? `已查询 ${modelCount} 个模型` : status === "partial" ? `部分查询：${modelCount} 个模型，${partialSnapshotMessage(snapshot)}` : `查询失败：${snapshot.error || "请查看仪表盘"}`);
+    await refreshRechargeEvidence();
   } catch (error) {
     updateStationQueryStatus({ stationId: station.id, stationName: station.name, status: "error", error: error.message || String(error), durationMs: Date.now() - startedAt });
     toast(error.message || String(error));
@@ -1615,6 +1620,7 @@ async function load() {
     state.sitePlugins = pluginWorkspace.catalog?.length ? pluginWorkspace.catalog : data.sitePlugins || [];
     state.settings = data.settings;
     state.references = data.references || {};
+    state.rechargeOffers = data.rechargeOffers || {};
     renderSettings();
     renderPluginWorkspace();
     renderAbout();
@@ -1686,6 +1692,12 @@ function updatePreviewRechargeRate() {
   return rate;
 }
 
+async function refreshRechargeEvidence() {
+  const data = await callService("GET_DASHBOARD");
+  state.rechargeOffers = data.rechargeOffers || {};
+  const station = currentConfigStation();
+  if (station) renderRechargeOfferEvidence($("#config-recharge-evidence-body"), state.rechargeOffers[station.id]);
+}
 function refreshRechargeDisplays() {
   renderStations();
   updatePreviewRechargeRate();
@@ -2206,6 +2218,7 @@ chrome.runtime.onMessage.addListener(message => {
   if (message?.type === "REFERENCES_CHANGED") {
     void callService("GET_DASHBOARD").then(data => {
       state.references = data.references || {};
+      state.rechargeOffers = data.rechargeOffers || {};
       renderExchangeRate(readSettings());
       refreshRechargeDisplays();
     }).catch(error => toast(`读取参考汇率失败：${error.message}`));

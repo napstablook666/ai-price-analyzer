@@ -54,6 +54,26 @@ core/collectors.js::collectStation                  按 direct/page 与认证策
 - 站点已经在自身价格里折过充值比例时，`billingProfile` 会被标记，避免二次打折。
 
 
+## 登录后的充值方案如何保存
+
+`request.aux` 中 `purpose: "recharge"` 的请求复用现有认证链路，由 `core/collectors.js` 在模型价格成功后单独获取。普通 direct 价格可以搭配 page 充值请求；只有充值阶段按需进入 `withPageFetch`，优先复用用户页面，结束时只清理本轮创建的临时页。页面 capture 成功也继续执行充值阶段。充值固定同源 GET、无 body，不把原响应挂到普通 `__aux` 或模型归一化数据。
+
+`core/recharge-offers.js` 共用两种解析器，当前只接入有样本的飓星 New API 和吉吉 Sub2API。输出 `snapshot.rechargeOffer` 包含金额、到账单位、赠送、渠道手续费、条件、来源和时间，未知值为 null，已知 0 保留；New API 赠送金额与 Sub2API 赠送比例分别记录，1% 手续费存为 0.01。响应按允许字段映射，不保存余额、订单、令牌和原始报文。
+
+```text
+模型采集成功（direct/page/capture）
+  ↓ 已声明充值接口，沿用 station 认证和 page bridge
+core/recharge-offers.js → snapshot.rechargeOffer（unverified）
+  ↓ shared/db.js::putSnapshot，snapshots + kv 同事务
+kv[recharge-offer:<stationId>] = { lastAttempt, lastSuccess }
+  ↓ shared/db.js::getStationRechargeOffers，按站点 key 直读
+GET_DASHBOARD.rechargeOffers → 站点配置 → 充值方案（待核验）
+```
+
+HTTP/业务认证失败、格式变化和网络失败只影响充值记录，主价格快照继续返回。失败更新 lastAttempt，保留 lastSuccess 与其原 collectedAt；较旧的任务结果不覆盖新记录。删除站点或清空数据会一并清理记录。没有 rechargeOffer 的旧快照沿用原单表事务，不需要迁移站点设置或 Rust/WASM 数据协议。
+
+这些记录用于说明站点差异，没有自动核验入口，不覆盖已有 `rechargeRate`、`rechargeTiers`、`rechargePayments` 及验证标志，也不进入计价或排序。插件声明和完整字段见 [登录后的充值方案](./plugin-development.md#登录后的充值方案)。
+
 ## 凭据仓与登录态保活
 
 需登录站点的关键不是「怎么登一次」，是「登过之后什么时候会再失效」。凭据和续期状态都在 `chrome.storage.local` 的 `ai-price-analyzer:tokens` 里，每站一条记录（`src/shared/credentials.js`）：
@@ -63,7 +83,7 @@ core/collectors.js::collectStation                  按 direct/page 与认证策
 | `token` | 采集实际用的 access token |
 | `identity` | 站点要的身份标识，替换 `{{identity}}` 用（New-API 系的 `New-Api-User`） |
 | `username` / `password` | 站点账号，用户在设置里填的 |
-| `expiresAt` | token 到期时间（毫秒）。`null` 表示不会过期或不知道 |
+| `expiresAt` | token 到期时间（毫秒）。`null` 表示没有已知到期时间，服务端仍可能使其失效 |
 | `refreshToken` | refresh 令牌，`kind: "refresh-token"` 用 |
 | `lastRenewedAt` | 上次续期成功时间（毫秒），面板上的「上次续期」读它 |
 | `lastCheckedAt` | 上次无头检查时间（毫秒）。无过期时间的站靠它区分「探过」和「没探过」 |
@@ -94,7 +114,7 @@ chrome.alarms 重排下一次（成功按新 expiresAt，失败退避）
 - 同刻到期的站按站点 id 的 FNV-1a 哈希摊到 `288` 个 5 分钟槽里，不会整点一起醒；槽位比「离临期还剩多久」还长时按剩余窗口取模，排期不会落到过期之后。
 - 范围夹在 `now+1min` 到 `now+23h` 之间：太早会自激回环，太晚站点会话本身可能已被服务端回收。
 - 失败退避 `15min × 2^(n-1)`，封顶 `6h`；网络、5xx 这类可能自己好的失败连续 `3` 次才转成 `needsLogin`，在此之前只是 `unknown`。401/403 与「仓里没有凭据」是确定的失败，当次就转 `needsLogin`，不等三次。
-- `kind: "manual-token"` 不排期，长效令牌没有过期概念。
+- `kind: "manual-token"` 不排期，扩展没有可调用的续期机制，到期和撤销由服务端决定。
 - 没有 `expiresAt` 且从没探过 → `now + 1min` 先探一次；探过之后还是拿不到过期时间 → 退 6 小时慢档（`slowPathMs`）。探不出来就是探不出来，按分钟锤只会撞风控。
 - 续期 TTL 有下限 `MIN_TTL_MS`（11 分钟，`src/core/renewal.js`）：小于保活提前量时排期窗口会塌成一个槽，变成每分钟续一次。refresh 响应不带 `expires_in` 时用 `DEFAULT_REFRESH_TTL_MS`（30 分钟），不要退到分钟级兜底。
 
@@ -112,13 +132,13 @@ chrome.alarms 重排下一次（成功按新 expiresAt，失败退避）
 
 不打开 dashboard 也会续：`onInstalled` 与 `onStartup`（浏览器重开）建完排期就直接跑一次 `runDueKeepalive`，把当轮到期的站续掉；面板每次轮询数据时也调一次 `kickDueKeepalive`，同一个 5 分钟节流窗口内只扫一次。这条路径和 alarm 走同一个执行器，靠 `lastCheckedAt` 去重，不会把同一批站连着续两遍。浏览器不常开的时候 alarm 可能整轮都轮不到，排到 23 小时的站更是永远轮不到，开机、装好、面板打开都算「该检查了」。
 
-面板上能手动干预三件事：每行「立即检查」（消息 `AUTH_RENEW_NOW`，立刻续一个站再重排）、「打开站点」、展开后粘「令牌 / uid」（消息 `SAVE_STATION_TOKEN`，存仓并立刻检查一次）。`manual-token` 站没有「立即检查」，它没有可续的会话。
+登录态面板按 `core/auth-capabilities.js` 返回的能力提供操作：自动续期和仅探活可“立即检查”，页面登录态只在采集时复用并提供“打开站点”；适用的令牌站可展开保存“令牌 / uid”。没有后台检查能力的行不显示该按钮。`authScope` 区分模型价格与充值方案，避免把公开价格站的充值登录要求套到模型采集上。
 
 页面侧续出来的令牌通过消息回传 worker 回写仓。轮换后的 refresh 令牌必须回传，否则浏览器重开之后无头续期手里是旧的那把，第二次续期必然 401。
 
 ### 插件声明决定续期能力
 
-插件在 `request.renewal` 或 `request.cookieAuth` 里声明怎么续，映射函数 `core/renewal.js::renewalFromProvider` 是 service worker 与测试共用的唯一入口。协议与四种 kind 见 [插件开发与维护规范](./plugin-development.md#登录态与续期)。
+插件在 `request.renewal`、`request.cookieAuth` 或 `pageAuth.refresh` 里声明怎么续，映射函数 `core/renewal.js::renewalFromProvider` 是 service worker 与测试共用的唯一入口。协议与四种 kind 见 [插件开发与维护规范](./plugin-development.md#登录态与续期)。
 ## 目录职责
 
 | 路径 | 职责 | 能不能手改 |

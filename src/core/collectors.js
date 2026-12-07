@@ -366,7 +366,9 @@ async function withRechargeOffer(station, snapshot, { collection, fetchImpl = fe
     return { ...snapshot, rechargeOffer: parseRechargeOffer(body, spec, endpoint.toString(), checkedAt) };
   } catch (error) {
     const message = String(error?.message || error || "");
-    const authFailure = /会话已失效|请先登录|unauthorized|authentication required/i.test(message);
+    const authFailure = /会话已失效|请先.{0,80}登录|未找到.{0,40}登录凭据|unauthorized|authentication required/i.test(message)
+      || [requestStrategy.pageAuth?.missingMessage, requestStrategy.pageAuth?.sessionFailureMessage]
+        .some(prefix => typeof prefix === "string" && prefix.length > 0 && message.startsWith(prefix));
     return {
       ...snapshot,
       rechargeOffer: createRechargeOffer(spec, endpoint.toString(), authFailure ? "needsLogin" : "failed", authFailure ? "auth-required" : "network-error", checkedAt)

@@ -6,9 +6,11 @@ import { resolveStationCollection } from "../src/core/request-strategy.js";
 import { cookiePageAuth, localStoragePageAuth, rechargeOfferAux, registerSiteProvider, unregisterSiteProvider } from "../src/core/provider-registry.js";
 import { getLatestSnapshots, getStationRechargeOffers, putSnapshot, putStations } from "../src/shared/db.js";
 import { buildComparisonRows } from "../src/core/pricing.js";
-import { normalizeStation } from "../src/shared/schema.js";
+import { convertRechargeAmount, currentSiteOrigin, normalizeStation, normalizeUrl } from "../src/shared/schema.js";
 import { PAGE_RUNTIME_FETCH_TYPE } from "../src/core/bridge-protocol.js";
 import { loadSitePlugins } from "../src/site-plugins/loader.js";
+import { runInNewContext } from "node:vm";
+import { renderRechargeOfferEvidence, renderRechargeOfferEvidenceHtml } from "../src/shared/recharge-offer-view.js";
 
 const newApi = JSON.parse(readFileSync(new URL("./fixtures/recharge-new-api.json", import.meta.url)));
 const sub2 = JSON.parse(readFileSync(new URL("./fixtures/recharge-sub2api.json", import.meta.url)));
@@ -160,11 +162,22 @@ test("undeclared and manual JSON stations add no recharge requests", async () =>
 
 test("public direct price remains available when the optional page recharge session is absent", async () => {
   const collection = prepared();
-  collection.request.aux = [rechargeOfferAux({ endpoint: "/checkout", format: "new-api", context: "page", pageAuth: cookiePageAuth() })];
-  const snapshot = await collectStation(collection.station, { collection, fetchImpl: async () => response(pricing) });
-  assert.equal(snapshot.normalized.data.length, 1);
-  assert.equal(snapshot.rechargeOffer.status, "failed");
-  assert.equal(snapshot.rechargeOffer.issue, "page-context-unavailable");
+  const missingMessage = "请先在当前 Chrome 配置文件登录飓星API后重试";
+  collection.request.aux = [rechargeOfferAux({ endpoint: "/checkout", format: "new-api", context: "page", pageAuth: localStoragePageAuth("uid", "New-Api-User", missingMessage) })];
+  const noContext = await collectStation(collection.station, { collection, fetchImpl: async () => response(pricing) });
+  assert.equal(noContext.normalized.data.length, 1);
+  assert.equal(noContext.rechargeOffer.status, "failed");
+  assert.equal(noContext.rechargeOffer.issue, "page-context-unavailable");
+  for (const message of [missingMessage, "该站需要你先完成认证"]) {
+    collection.request.aux[0].pageAuth.missingMessage = message;
+    const snapshot = await collectStation(collection.station, {
+      collection, fetchImpl: async () => response(pricing),
+      pageFetch: async () => { throw new Error(`${message}（access=empty）`); }
+    });
+    assert.equal(snapshot.normalized.data.length, 1);
+    assert.equal(snapshot.rechargeOffer.status, "needsLogin");
+    assert.equal(snapshot.rechargeOffer.issue, "auth-required");
+  }
 });
 
 
@@ -350,4 +363,99 @@ test("first deployed recharge declarations keep public prices anonymous and inhe
   assert.equal(jijiOffer.pageAuth, undefined);
   assert.ok(jijiOffer.pageHeaders.includes("Authorization"));
   assert.ok(jiji.request.pageAuth.refresh);
+});
+
+function stationConfigHarness(evidence) {
+  const source = readFileSync(new URL("../src/options.js", import.meta.url), "utf8");
+  const station = normalizeStation({ ...prepared().station, name: "很长的充值站点名称".repeat(12), rechargeTiers: [] });
+  const nodes = new Map();
+  const node = selector => {
+    if (!nodes.has(selector)) nodes.set(selector, {
+      value: selector === "#exchange-rate" ? "7.3" : "", dataset: {}, innerHTML: "", textContent: "", checked: false, hidden: false,
+      replaceChildren() { this.innerHTML = ""; }
+    });
+    return nodes.get(selector);
+  };
+  const context = {
+    state: { stations: [station], rechargeOffers: { [station.id]: evidence } }, $: node,
+    convertRechargeAmount, currentSiteOrigin, normalizeUrl, URL, renderRechargeOfferEvidence
+  };
+  const blocks = [
+    source.slice(source.indexOf("function nonNegativeNumber("), source.indexOf("function formatRechargeAmount(")),
+    source.slice(source.indexOf("function configRechargeRate("), source.indexOf("function stationRechargeSummary(")),
+    source.slice(source.indexOf("function renderTierRows("), source.indexOf("// 空白行")),
+    source.slice(source.indexOf("function fillStationConfigDialog("), source.indexOf("function openStationConfig("))
+  ];
+  assert.ok(blocks.every(block => block.length > 50));
+  runInNewContext(blocks.join("\n"), context);
+  context.fillStationConfigDialog(station);
+  return { html: node("#config-recharge-evidence-body").innerHTML, station, node };
+}
+
+function evidenceValue(html, label) {
+  const item = html.match(new RegExp(`<span>${label}</span><strong>([\\s\\S]*?)</strong>`));
+  assert.ok(item, label);
+  return item[1];
+}
+
+test("station configuration renders all persisted offer conditions and retains complete evidence after authentication or network failure", async () => {
+  await withBrowserBoundary(async () => {
+    const snapshot = await collectOffer(newApi);
+    const collectedAt = Date.UTC(2026, 10, 19, 8, 30);
+    const success = {
+      ...snapshot.rechargeOffer, checkedAt: collectedAt, collectedAt,
+      conditions: { minAmount: 0, maxAmount: 900, notice: "充值赠送说明", bonusMode: "amount", billingPeriod: "monthly", recurring: false }
+    };
+    await putSnapshot({ ...snapshot, id: "ui-success", rechargeOffer: success });
+    const saved = (await getStationRechargeOffers([snapshot.stationId]))[snapshot.stationId];
+    const view = stationConfigHarness(saved);
+    assert.match(view.html, /已采集，待核验/);
+    assert.equal(evidenceValue(view.html, "最低充值"), "0");
+    assert.equal(evidenceValue(view.html, "最高充值"), "900");
+    assert.equal(evidenceValue(view.html, "提示"), "充值赠送说明");
+    assert.match(evidenceValue(view.html, "赠送方式"), /amount|金额/);
+    assert.match(evidenceValue(view.html, "计费周期"), /monthly|月/);
+    assert.equal(evidenceValue(view.html, "是否周期性"), "否");
+    assert.equal(view.node("#station-config-title").textContent, `站点配置 · ${view.station.name}`);
+    assert.match(evidenceValue(view.html, "支付渠道"), /1%/);
+    assert.doesNotMatch(view.html, /private-|redact-me|access_token|refresh_token|订单|余额/);
+    const original = Object.fromEntries(["充值金额 → 到账额度", "赠送", "支付渠道", "最低充值", "最高充值", "提示", "赠送方式", "计费周期", "是否周期性", "来源", "采集成功"].map(label => [label, evidenceValue(view.html, label)]));
+    for (const [index, status] of ["needsLogin", "failed"].entries()) {
+      const attempt = { ...success, status, checkedAt: collectedAt + (index + 1) * 86400000, collectedAt: null, amounts: [], bonusTiers: [], channels: [], conditions: {}, issue: status === "needsLogin" ? "auth-401" : "network-error" };
+      await putSnapshot({ ...snapshot, id: `ui-${status}`, rechargeOffer: attempt });
+      const current = (await getStationRechargeOffers([snapshot.stationId]))[snapshot.stationId];
+      const html = stationConfigHarness(current).html;
+      assert.match(html, status === "needsLogin" ? /需要登录/ : /失败/);
+      assert.match(html, /上次成功|旧记录/);
+      for (const [label, value] of Object.entries(original)) assert.equal(evidenceValue(html, label), value, `${status}: ${label}`);
+      assert.notEqual(evidenceValue(html, "本次尝试"), evidenceValue(html, "采集成功"));
+      assert.match(html, /模型价格/);
+    }
+    assert.match(stationConfigHarness(null).html, /还没有|尚未采集/);
+    const markup = readFileSync(new URL("../options.html", import.meta.url), "utf8");
+    assert.match(markup, /<details\b[^>]*>[\s\S]*?<summary[^>]*>充值方案[\s\S]*?id="config-recharge-evidence-body"[\s\S]*?<\/details>/);
+  });
+});
+
+test("recharge view preserves unknown fields and known zero values and escapes untrusted display text", async () => {
+  const { rechargeOffer } = await collectOffer(newApi);
+  const unknown = renderRechargeOfferEvidenceHtml(rechargeOffer);
+  for (const label of ["最高充值", "计费周期", "是否周期性"]) assert.equal(evidenceValue(unknown, label), "未说明");
+  const offer = structuredClone(rechargeOffer);
+  offer.amounts = [{ amount: 0, currency: "CNY", credits: 0, creditUnit: "CREDITS" }];
+  offer.conditions = { minAmount: 0, maxAmount: null, notice: '<img src=x onerror="alert(1)">', bonusMode: null, billingPeriod: null, recurring: false };
+  offer.channels = [{ name: '<svg onload="alert(1)">', type: "other", currency: "CNY", minAmount: 0, maxAmount: null, enabled: false, feeRate: 0 }];
+  offer.source.endpoint = "javascript:alert(1)";
+  const html = renderRechargeOfferEvidenceHtml(offer);
+  assert.equal(evidenceValue(html, "最低充值"), "0");
+  assert.equal(evidenceValue(html, "是否周期性"), "否");
+  assert.match(evidenceValue(html, "充值金额 → 到账额度"), /0 CNY.*0 CREDITS/);
+  assert.match(evidenceValue(html, "支付渠道"), /手续费 0%/);
+  assert.match(html, /&lt;img/);
+  assert.doesNotMatch(html, /<img|<svg|href="javascript:|redact-me/);
+  assert.equal(evidenceValue(html, "来源"), "未说明");
+  offer.channels[0].name = "A&B支付";
+  const ampersand = renderRechargeOfferEvidenceHtml(offer);
+  assert.match(evidenceValue(ampersand, "支付渠道"), /A&amp;B支付/);
+  assert.doesNotMatch(ampersand, /&amp;amp;/);
 });

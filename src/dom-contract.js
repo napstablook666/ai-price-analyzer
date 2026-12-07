@@ -98,6 +98,7 @@ export const OPTIONS_HTML_IDS = [
   "config-recharge-amount",
   "config-recharge-credits",
   "config-recharge-currency",
+  "config-recharge-evidence-body",
   "config-recharge-rate",
   "config-recharge-rate-display",
   "config-save",

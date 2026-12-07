@@ -1135,7 +1135,7 @@ function renderRefreshPreflight(preflight = state.refreshPreflight) {
   cancel.disabled = !preflight || state.preflightLoading || state.refreshInProgress;
 }
 
-const AUTH_KIND_LABELS = { cookie: "cookie 换 token", "refresh-token": "refresh 令牌", "session-probe": "会话探活", "manual-token": "长效令牌", page: "页面续期" };
+const AUTH_KIND_LABELS = { cookie: "cookie 换 token", "refresh-token": "refresh 令牌", "session-probe": "会话探活", "manual-token": "长效令牌", page: "页面登录态" };
 
 function formatRelativeTime(value) {
   if (!Number(value)) return "—";
@@ -1155,18 +1155,26 @@ function formatRelativeTime(value) {
 }
 
 
+// 页面复用和手动令牌都没有后台检查，别把「采集时用一下」说成「检查过」。
+function sessionOnlyLabel(row) {
+  if (row?.sessionReuseReason) return "采集时确认 / 采集时复用";
+  if (row?.capability === "manual-token") return "手动令牌，无后台检查";
+  return "采集时确认";
+}
+
 function formatNextCheckAt(row) {
   if (Number(row?.nextCheckAt) > 0) return formatRelativeTime(row.nextCheckAt);
   // 长效令牌站压根不排期；其余站没 alarm 说明保活没排上（插件没声明续期能力或排期被打断）。
-  if (row?.renewalKind === "manual-token") return "不限时（长效令牌）";
+  if (row?.canCheck === false) return row?.capability === "manual-token" ? "无后台检查" : sessionOnlyLabel(row);
   return "未排期";
 }
 function authStatusLabel(row) {
   const status = String(row?.status || "unknown");
   const failures = Number(row?.renewFailures) > 0 ? Math.floor(Number(row.renewFailures)) : 0;
   const failureSuffix = failures > 0 ? `（已失败 ${failures} 次）` : "";
-  if (status === "ok") return "已登录";
-  if (status === "needsLogin") return `需要重新登录${failureSuffix}`;
+  if (status === "ok") return row?.canCheck === false ? sessionOnlyLabel(row) : "已登录";
+  if (status === "needsLogin") return row?.authScope === "recharge" ? `充值采集需要登录${failureSuffix}` : `需要重新登录${failureSuffix}`;
+  if (row?.canCheck === false) return sessionOnlyLabel(row);
   const hasChecked = Number(row?.lastCheckedAt) > 0;
   if (!hasChecked) return "从未检查";
   if (row?.renewalKind === "session-probe" && row?.missingField === "identity") return "缺 uid，先打开该站采集一次";
@@ -1177,7 +1185,7 @@ function authStatusLabel(row) {
 // 只能靠打开页面续的站不给输入框——粘了也用不上，白让人以为能救。
 function authTokenForm(row) {
   const kind = String(row?.renewalKind || "");
-  if (!kind || kind === "page") return "";
+  if (row?.canSetToken !== true) return "";
   const placeholder = kind === "manual-token"
     ? "粘贴长效令牌"
     : kind === "session-probe" && row?.missingField === "identity"
@@ -1196,13 +1204,15 @@ function renderAuthStatus() {
   const summary = $("#auth-status-summary");
   const list = $("#auth-status-results");
   if (!rows.length) { summary.textContent = ""; list.innerHTML = ""; return; }
-  const needsLogin = rows.filter(row => row.status === "needsLogin").length;
+  const needsLogin = rows.filter(row => row.status === "needsLogin" && row.authScope !== "recharge").length;
+  const rechargeNeedsLogin = rows.filter(row => row.status === "needsLogin" && row.authScope === "recharge").length;
   const unknown = rows.filter(row => row.status === "unknown").length;
   // 「从未检查」单独一档：这些站不是续期失败，是还没轮到过（浏览器没开够久），
   // 混进「状态未知」里会让人以为登录态坏了。
   const neverChecked = rows.filter(row => row.status === "unknown" && !Number(row.lastCheckedAt)).length;
   const parts = [
     needsLogin ? `${needsLogin} 个需要重新登录` : "",
+    rechargeNeedsLogin ? `${rechargeNeedsLogin} 个充值方案采集需要登录` : "",
     neverChecked ? `${neverChecked} 个从未检查` : "",
     unknown - neverChecked > 0 ? `${unknown - neverChecked} 个状态未知` : ""
   ].filter(Boolean);
@@ -1211,13 +1221,14 @@ function renderAuthStatus() {
     const statusClass = ["ok", "needsLogin", "unknown"].includes(row.status) ? row.status : "unknown";
     const openButton = row.baseUrl ? `<button type="button" class="button button-quiet" data-auth-open="${escapeHtml(row.baseUrl)}">打开站点</button>` : "";
     // 长效令牌站靠手动粘令牌，没有可续的会话，按钮给了也是骗人。
-    const renewButton = row.renewalKind !== "manual-token"
+    const renewButton = row.canCheck === true
       ? `<button type="button" class="button button-quiet" data-auth-renew="${escapeHtml(row.stationId)}">立即检查</button>`
       : "";
     const tokenForm = authTokenForm(row);
     const label = authStatusLabel(row);
     const nextCheck = formatNextCheckAt(row);
-    return `<li class="auth-status-row auth-${statusClass}"><div class="auth-status-main"><span class="auth-status-site">${escapeHtml(row.stationName)}</span><span class="auth-status-label">${escapeHtml(label)}</span><span class="auth-status-kind">${escapeHtml(AUTH_KIND_LABELS[row.renewalKind] || "页面续期")}</span><span class="auth-status-time" title="上次检查">${escapeHtml(formatRelativeTime(row.lastCheckedAt || row.lastRenewedAt))}</span><span class="auth-status-next" title="下次检查">${escapeHtml(nextCheck)}</span></div><div class="auth-status-actions">${renewButton}${openButton}</div>${tokenForm}</li>`;
+    const scopeLabel = row.authScope === "recharge" ? "充值方案" : "模型价格";
+    return `<li class="auth-status-row auth-${statusClass}"><div class="auth-status-main"><span class="auth-status-site">${escapeHtml(row.stationName)}</span><span class="auth-status-label">${escapeHtml(label)}</span><span class="auth-status-scope">${scopeLabel}</span><span class="auth-status-kind">${escapeHtml(row.capabilityLabel || AUTH_KIND_LABELS[row.renewalKind] || "公开读取")}</span><span class="auth-status-time" title="上次检查">${escapeHtml(formatRelativeTime(row.lastCheckedAt || row.lastRenewedAt))}</span><span class="auth-status-next" title="下次检查">${escapeHtml(nextCheck)}</span></div><div class="auth-status-actions">${renewButton}${openButton}</div>${tokenForm}</li>`;
   }).join("");
 }
 

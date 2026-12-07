@@ -7,6 +7,9 @@ import { getStationCredential, setStationRenewal } from "../src/shared/credentia
 import { SITE_PLUGIN_CATALOG } from "../src/site-plugins/catalog.js";
 import { resetSitePluginLoader } from "../src/site-plugins/loader.js";
 
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { escapeHtml } from "../src/shared/ui.js";
 const providers = new Map(SITE_PLUGIN_CATALOG.map(entry => [entry.id, entry.load().sitePlugin]));
 const CREDENTIAL_KEY = "ai-price-analyzer:tokens";
 let workerSequence = 0;
@@ -161,5 +164,71 @@ test("refresh rotation survives worker recreation and separates temporary failur
     await worker.send("AUTH_RENEW_NOW", { stationId: "jiji" });
     assert.equal((await getStationCredential("jiji")).status, "needsLogin");
     assert.equal((await getStationCredential("jiji")).refreshToken, "rotated-refresh-2");
+  });
+});
+
+// 运行实际 dashboard 渲染与事件代码，只替换 DOM/Chrome 这两个浏览器边界。
+function authPanelHarness(data) {
+  const source = readFileSync(new URL("../src/dashboard.js", import.meta.url), "utf8");
+  const nodes = new Map();
+  const node = selector => {
+    if (!nodes.has(selector)) nodes.set(selector, {
+      hidden: false, innerHTML: "", textContent: "", listeners: new Map(),
+      addEventListener(type, listener) { this.listeners.set(type, listener); }
+    });
+    return nodes.get(selector);
+  };
+  const opened = [];
+  const context = {
+    state: { data }, $: node, escapeHtml, Date,
+    chrome: { tabs: { create: async options => { opened.push(options.url); } } },
+    toast() {}, callService: async () => assert.fail("opening a site must not renew or save credentials")
+  };
+  const renderer = source.slice(source.indexOf("const AUTH_KIND_LABELS ="), source.indexOf("function render(data,"));
+  const events = source.slice(source.indexOf('$("#auth-status-results").addEventListener("click"'), source.indexOf('$("#close-refresh-progress").addEventListener'));
+  assert.ok(renderer.length > 100 && events.length > 100);
+  runInNewContext(`${renderer}\n${events}`, context);
+  return { context, node, opened, render: context.renderAuthStatus };
+}
+
+test("login panel uses actual capability rows, preserves long names, and only offers supported actions", async () => {
+  await withAuthWorker(["jiji", "cun", "aiapi", "leaflow", "fastaitoken", "stellaisle"], async worker => {
+    const longName = "很长的站点名称".repeat(15) + '<img src=x onerror="alert(1)">';
+    worker.stores.stations.get("stellaisle").name = longName;
+    for (const id of ["aiapi", "leaflow", "stellaisle"]) worker.local[CREDENTIAL_KEY][id].lastCheckedAt = null;
+    const data = await worker.send("GET_DASHBOARD");
+    const panel = authPanelHarness(data);
+    panel.render();
+    const html = panel.node("#auth-status-results").innerHTML;
+    const rows = [...html.matchAll(/<li class="auth-status-row[\s\S]*?<\/li>/g)].map(match => match[0]);
+    assert.equal(rows.length, 6);
+    for (const row of data.authStatus) {
+      const markup = rows.find(value => value.includes(`>${escapeHtml(row.stationName)}</span>`));
+      assert.ok(markup, row.stationId);
+      assert.ok(markup.includes(row.capabilityLabel));
+      assert.equal(markup.includes(`data-auth-renew="${row.stationId}"`), row.canCheck);
+      assert.equal(markup.includes(`data-auth-token-form="${row.stationId}"`), row.canSetToken);
+      if (row.capability === "page-session") {
+        assert.match(markup, /采集时/);
+        assert.doesNotMatch(markup, /从未检查|页面续期/);
+      }
+      if (row.capability === "manual-token") {
+        assert.match(markup, /手动令牌，无后台检查/);
+        assert.doesNotMatch(markup, /采集时复用/);
+      }
+      if (row.authScope === "recharge") assert.match(markup, /充值/);
+    }
+    assert.ok(html.includes(escapeHtml(longName)));
+    assert.doesNotMatch(html, /<img|first-access|first-refresh|refreshToken|永不过期/);
+    const site = data.authStatus.find(row => row.stationId === "stellaisle");
+    await panel.node("#auth-status-results").listeners.get("click")({
+      target: { closest: selector => selector === "[data-auth-open]" ? { dataset: { authOpen: site.baseUrl } } : null }
+    });
+    assert.deepEqual(panel.opened, [site.baseUrl]);
+    assert.equal(worker.requests.length, 0);
+    data.authStatus = [];
+    panel.render();
+    assert.equal(panel.node("#auth-status-panel").hidden, true);
+    assert.equal(panel.node("#auth-status-results").innerHTML, "");
   });
 });

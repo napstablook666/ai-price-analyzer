@@ -152,7 +152,7 @@ export const sitePlugin = {
 - `prepare(stationInput, context)` 在添加站点时改写站点记录（baseUrl、adapter、auth），可以省略。
 - `responseFormat` 必须是 `src/core/response-formats.js` 里 `RESPONSE_FORMAT_DEFINITIONS` 的键，写错的值会被打回 `auto`。站点只是字段名不同就写 `"price-map"` 加 `adapter.priceMap`，不要为一家站点加枚举值。
 - `request` 决定采集请求怎么发：`requestPolicy(urlOrFn, { credentials })`。`page` 模式通常用 `localStoragePageAuth` / `cookiePageAuth`；登录态只在 HttpOnly cookie 里的站点用 `cookieRefreshAuth({ cookieName, refreshPath, accessTokenPath, expiresAtPath })`，由 service worker 借 DNR 换出 access token。
-- `decodeResponse(payload)` 是同步纯函数：采集器读取主响应并把 `request.aux` 挂到 `payload.__aux` 后、价格校验与归一前调用。可解析 HTML 内嵌 JSON，也可合并多份报价；无钩子时保持原响应。失败向上报错，不回退旧目录，不执行站点脚本。示例见 SpiderAI（HTML）与 Leaflow（目录 + 计费 API）。
+- `decodeResponse(payload)` 是同步纯函数：采集器读取主响应并把普通 `request.aux` 挂到 `payload.__aux` 后、价格校验与归一前调用。可解析 HTML 内嵌 JSON，也可合并多份报价；无钩子时保持原响应。失败向上报错，不回退旧目录，不执行站点脚本。示例见 SpiderAI（HTML）与 Leaflow（目录 + 计费 API）。
 - Leaflow 的目录、充值和计费边界见 [Leaflow 插件取证](./leaflow-research.md)。
 - OpenRouter 的目录口径、长度档形状和充值费率见 [OpenRouter 插件取证](./openrouter-research.md)。
 - `preset` 是插件自带的默认站点模板，首页「添加」用的就是它。
@@ -223,14 +223,59 @@ node scripts/model-lookup.mjs claude sonnet
 
 查到就填规范 id；查不到说明它确实是个新模型，别名表也解决不了，先确认规范表是否需要重算。
 
+## 登录后的充值方案
+
+先确认部署的真实充值配置接口及字段单位，再在插件 `request.aux` 中添加 `rechargeOfferAux`。公共逻辑集中在 `src/core/recharge-offers.js`，站点只声明已经取证的差异；不要因为后端模板相同就向全部站点加同一路径。
+
+当前接入飓星 `/api/user/topup/info`（`new-api`）和吉吉 `/api/v1/payment/checkout-info`（`sub2api`）。前者只为充值借用页面 Cookie 与 `uid`，模型价格继续匿名直连；后者继承已有 pageAuth 与 refresh 配置。
+
+```js
+import { rechargeOfferAux, requestPolicy } from "@app/core/provider-registry.js";
+
+request: requestPolicy(PRICING_ENDPOINT, {
+  credentials: "omit",
+  aux: [rechargeOfferAux({
+    endpoint: "/api/user/topup/info",
+    format: "new-api",
+    context: "page",
+    credentials: "include",
+    pageAuth: { source: "localStorage", storageKey: "uid", header: "New-Api-User" },
+    pageHeaders: ["New-Api-User"],
+    sessionReuse: "充值使用当前浏览器的登录会话和 uid；模型价格公开读取。"
+  })]
+})
+```
+
+`context` 默认为 `inherit`，沿用主请求的 direct/page 通道；`page` 为该请求按需复用已有页面或创建临时页。充值项固定为同源 GET、无 body，不继承主价格 POST 的请求体。认证头、Cookie、refresh 和令牌回写使用现有认证链路。该项由采集器单独解析，不进入普通 `__aux` 或模型价格归一化。未声明充值项的站点没有额外请求；手动 JSON 导入也不发请求。
+
+### 记录字段与单位
+
+每次采集在快照 `rechargeOffer` 保存版本 1 的允许字段：
+
+| 字段 | 内容 |
+| --- | --- |
+| `status`、`checkedAt`、`collectedAt` | `ok` / `needsLogin` / `failed` / `unsupported`，尝试时间与成功采集时间 |
+| `source` | 去掉查询、片段和凭据的 endpoint，以及 `new-api` / `sub2api` 格式 |
+| `verification` | 固定 `unverified`，本轮没有自动核验入口 |
+| `amounts` | 充值面额、币种、到账额度、到账单位；缺少依据的值为 null |
+| `bonusTiers` | `amount` 阈值、`bonusAmount` 金额或 `bonusRate` 比例、币种与单位 |
+| `channels` | 渠道名称、币种、`feeRate`、上下限、启用状态 |
+| `conditions` | `minAmount`、`maxAmount`、`notice`、`bonusMode`、`billingPeriod`、`recurring` |
+| `issue` | 有界的失败分类；不保存原响应、订单、余额或令牌 |
+
+New API `amount_bonus` 是赠送金额，Sub2API `recharge_bonus_tiers` 是赠送比例。`fee_rate: 1` 存成 `feeRate: 0.01`；已知的 0 和 false 保留，未知值保持 null，不推定币种或 1:1 到账。配置列表最多 100 项，说明最多 400 字符。共享的 `readNewApiTopupInfo` / `readSub2Checkout` 继续保持开发探测脚本旧输出，新记录通过独立 mapper 生成。
+
+IndexedDB 的 `recharge-offer:<stationId>` 保存 `{ lastAttempt, lastSuccess }`。带新记录的快照与此 key 同事务更新，按尝试时间防止旧任务覆盖；失败只更新 lastAttempt，保留上次成功方案及原时间。删除站点和清空数据会清理记录。旧快照没有此字段时沿用原存储路径。
+
+站点配置中的“充值方案（待核验）”展示这些记录。充值失败只说明优惠未更新，模型报价仍按自身采集结果处理。新记录不覆盖 `rechargeRate`、`rechargeTiers`、`rechargePayments` 或验证标志，不进入价格排序；核实币种、单位和实际支付证据后，按既有报价取证流程更新插件数据。
+
 ## 登录态与续期
 
-需登录的站点分两类，续期手段完全不同：
+采集模式和登录态续期是两件事。`mode: "page"` 表示请求经页面执行，`mode: "direct"` 表示请求直接发出；是否能后台续期取决于认证接口和插件声明。公开价格也可能因浏览器校验而使用页面模式，不能只按 `mode` 或 `credentials: "include"` 判断它需要登录。
 
-- **`mode: "page"`**：采集必须借浏览器的登录态开标签页。续期靠页面自己（站点前端跑它的 refresh），扩展只在凭据仓记状态。
-- **`mode: "direct"` + `pageAuth`**：接口用 token，凭据从页面读一次进仓，之后 service worker 无头续期，不用再开标签页。
+已有页面令牌可进入凭据仓；支持换取凭据的站点随后由 service worker 续期。只有 Cookie 会话、没有经核实的换取或探活接口时，扩展在采集时复用当前浏览器的会话。服务端撤销会话、refresh token 失效或要求验证码时，仍需用户重新登录。
 
-插件在 `requestPolicy` 里声明怎么续期，二选一：
+插件在 `requestPolicy` 中声明已经验证的机制：
 
 ```js
 // 老写法：站点有换 token 的接口。service worker 借 DNR 改写 Origin 与 Cookie，
@@ -253,7 +298,7 @@ request: requestPolicy(ENDPOINT, {
 })
 ```
 
-`request.cookieAuth` 存在时按 `kind: "cookie"` 处理，`request.renewal` 优先。两样都没有就不排无头任务。映射在 `src/core/renewal.js` 的 `renewalFromProvider`，service worker 和测试用的是同一个函数。
+`request.cookieAuth` 存在时按 `kind: "cookie"` 处理，`request.renewal` 优先。两者都未声明时，再从 `pageAuth.refresh` 推导 refresh-token；三者都没有才不排后台任务。映射在 `src/core/renewal.js` 的 `renewalFromProvider`，service worker 和测试用的是同一个函数。
 
 两类声明的路径规则不一样，写错字段取不到值，会静默落到兜底 TTL：
 
@@ -269,14 +314,14 @@ request: requestPolicy(ENDPOINT, {
 | `cookie` | 拿 cookie 换 access token，带 `expiresAt` 落仓 | 站点有换 token 接口，且该接口认 cookie（New-API 系常见） |
 | `refresh-token` | 用仓里的 refresh 令牌换新 access token | 站点有标准 OAuth 式 refresh，且页面能读到 refresh 令牌 |
 | `session-probe` | 往一个要登录的地址探一次，200 算活着，401/403 算失效。**只判存亡，不换 token** | 换 token 接口不存在，但有一个稳定要登录的地址 |
-| `manual-token` | 不动网络，用户在面板粘一个长效令牌，粘过就当不过期（`expiresAt: null`） | 前面三条都走不通 |
+| `manual-token` | 不排后台续期任务，用户在面板保存令牌；`expiresAt: null` 表示没有已知到期时间，服务端仍可能撤销 | 前面三条都走不通 |
 
 **kind 判定顺序**，从上往下试，第一个成立的就是它：
 
 1. 站点有换 token 的接口，且这个接口只认 cookie → `cookie`（`cookieRefreshAuth`）。
 2. 接口认 refresh 令牌，页面里能读到 refresh 令牌 → `refresh-token`。
 3. 有稳定的要登录地址，但换不出 token → `session-probe`。
-4. 连探活都判不了（例如探活地址本身也被风控，或者站点要求人机验证）→ `manual-token`。
+4. 连探活都判不了（例如探活地址本身也被风控，或者站点要求人机验证）时，只有已证实可读取或由用户填写的令牌才选 `manual-token`；只有浏览器 Cookie 的站声明 `sessionReuse` 并说明页面复用原因。
 
 **OAuth 站（GitHub / LinuxDO 之类第三方授权登录）怎么选**：登录方式不影响扩展侧做法，只看登录之后留下什么。留 session cookie 且站有换 token 接口就是 `cookie`；只剩一个长效令牌就是 `manual-token`。不要按「用户是用密码还是 OAuth 登的」区分。
 
@@ -286,28 +331,29 @@ request: requestPolicy(ENDPOINT, {
 - 探活不是续期。`kind` 是 `session-probe` 的站，会话到期后只能靠用户在面板点「打开站点」重登一次，扩展替它续不了。
 - 探活站只能判存亡，判完之后既没有 `expiresAt` 也换不出 token，排期会退到 6 小时慢档；用户想在两次检查之间提前确认，只能在面板点「立即检查」。
 
-**现状**（`node scripts/list-auth-stations.mjs` 打印，2026-11 那次）：
+### 能力清单与完整性检查
 
-| 站点 | mode | pageAuth | renewal kind |
-| --- | --- | --- | --- |
-| `clawcn` | `direct` | 否 | `cookie` |
-| `sccx` | `direct` | 否 | `cookie` |
-| `killai` | `page` | 否 | `cookie` |
-| `dstopology` | `direct` | 是 | `session-probe` |
-| `fun123` | `direct` | 是 | `refresh-token`（`pageAuth.refresh` 推导，待实测） |
-| `yuki` | `direct` | 是 | `session-probe` |
-| `cun` | `page` | 是 | `session-probe` |
-| `stellaisle-carpool` | `page` | 是 | `session-probe` |
-| `fastaitoken` | `page` | 是 | `manual-token` |
-| `all-in-one` / `hepingan` / `initapi` / `jiji` / `kelaode` | `page` | 是 | `refresh-token`（`pageAuth.refresh` 推导，待实测） |
-| `aiapi` / `leaflow` | `page` | 是 | 无声明 |
+运行 `node scripts/list-auth-stations.mjs` 获取当前插件清单。分类入口是 `src/core/auth-capabilities.js`：面板、脚本和测试共同使用它，不另存一份按站点名称维护的分类表。
 
-`refresh-token` 那六个站没有手写 `renewal`：`request.pageAuth.refresh` 里已经写全了接口、键名与响应字段，`renewalFromProvider` 直接据此推导，插件目录零改动。它们的 `refresh_token` 在第一次采集页面时入仓，之后无头续期，不开标签页。因为响应字段是按仓里声明推出来的，真站若改字段名只会静默落到底兜 TTL，所以标「待实测」，实测通过再删掉这个标注。
+| capability | 判断依据 | 面板操作 |
+| --- | --- | --- |
+| `auto-renew` | `cookie` 或 `refresh-token` | 立即检查、打开站点；令牌输入按声明开放 |
+| `probe-only` | `session-probe` | 立即检查、打开站点；检查不会延长会话 |
+| `page-session` | `pageAuth` 且没有续期机制，或显式 `sessionReuse` | 打开站点，采集时复用；没有后台检查 |
+| `manual-token` | `manual-token` | 保存令牌、打开站点；没有后台续期 |
+| `public` | 无认证声明 | 公开采集，不出现在登录态面板 |
 
-「无声明」的两个只能靠页面自己续，凭据仓里状态停在 `unknown`；用户发现采不到时在面板点「打开站点」重登一次。给它们补声明是后续的事。
+AIAPI、Leaflow 和 Nexavlinks 声明 `sessionReuse` 解释页面复用原因，没有添加未经核实的探活或 refresh 路径。飓星的模型价格为 `public`，充值方案单独为 `page-session`；吉吉两种用途都继承原有 refresh 配置。仅使用 `credentials: "include"` 的公开页面不因此归入认证站。
 
-`session-probe` 的站会话到期后也要重登一次——探活只判存亡，换不出新凭据。真正登一次就长期不动的只有 `cookie` 与 `manual-token`。
-新站点不确定该用哪条时，先按 1 → 4 试一遍，把结论写进插件注释，并标「待实测」，等真机跑过再改成实测结论。
+```js
+request: requestPolicy(ENDPOINT, {
+  credentials: "include",
+  pageAuth: cookiePageAuth(),
+  sessionReuse: "复用当前浏览器登录 Cookie；尚无经核实的后台探活或续期接口。"
+})
+```
+
+`test/auth-capabilities.test.js` 已接入 `npm test`。新增页面认证而缺少复用说明时，`authCapabilityDeclarationIssues` 会报告插件及用途；已有 renewal 或 `pageAuth.refresh` 继续由原入口推导。声明代表代码具备该机制，线上可用性仍要通过站点请求验证。取得可靠端点与响应样本后再补充对应续期声明。
 
 ## 新增一个站点
 
@@ -317,7 +363,7 @@ request: requestPolicy(ENDPOINT, {
 4. 手动验收：加载扩展 → 首页能看到插件 → 添加站点 → 采集一次 → 比价表里模型能对上。
 5. 采集不到时先看请求：`page` 模式要先在浏览器里打开该站登录，`direct` 模式要确认接口不需要 token 或 cookie。
 
-6. 站点要登录的话，按 [登录态与续期](#登录态与续期) 的 1 → 4 顺序给它选一个 `renewal`，写进 `requestPolicy`。选 `manual-token` 或干脆不声明的，用户每次会话过期都得手动重登一次，别默认走这条。
+6. 站点要登录的话，按 [登录态与续期](#登录态与续期) 选择有证据的认证机制；只有页面会话时写明 `sessionReuse`。运行 `node scripts/list-auth-stations.mjs` 与认证完整性测试，核对价格、充值两种用途；没有真实端点时不猜测续期。
 
 ## 常见坑
 
@@ -326,5 +372,5 @@ request: requestPolicy(ENDPOINT, {
 - 给能自动归一的名字硬加别名：多一层维护成本，还可能挡住后续规范表更新。
 - 一个插件塞多个域名但不写 `hosts`：站点地址匹配会落到别的插件上。
 - `preset.id` 和插件 `id` 不一致：添加站点后保存的 `pluginId` 指不到插件。
-- 需登录的站不写 `renewal`：能用，但用户每次会话过期都会掉一次登录，面板只能显示 `unknown`。加站时先按 1 → 4 试一遍。
+- 需要登录却没有能力声明：有已验证续期或探活接口就声明它；只有页面会话就补 `sessionReuse` 说明。不要用猜测端点补齐清单。
 - 把站点专属的解析逻辑写进 `src/page-bridge.js` 或别的共享文件：下一个站形状不同就得改 `extension/`，插件就不再是唯一手写源。站点专属逻辑该留在 `plugins/<id>/plugin.js` 里。
