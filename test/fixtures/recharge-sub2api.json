@@ -1,0 +1,12 @@
+{
+  "data": {
+    "methods": {
+      "alipay": { "label": "支付宝", "currency": "CNY", "fee_rate": 0, "single_min": 5, "single_max": 2000 },
+      "stripe": { "label": "Stripe", "currency": "CNY", "fee_rate": 0, "single_min": 50, "single_max": 5000 },
+      "wxpay": { "label": "微信支付", "currency": "CNY", "fee_rate": 0, "single_min": 5, "single_max": 1000 }
+    },
+    "recharge_fee_rate": 0,
+    "global_min": 5,
+    "help_text": "充值最低 ¥5 起，Stripe ¥50 起"
+  }
+}

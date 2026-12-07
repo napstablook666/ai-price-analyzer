@@ -8,6 +8,8 @@ import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseRechargeStatus } from "../src/core/recharge.js";
+import { channelFor, readNewApiTopupInfo, readSub2Checkout } from "../src/core/recharge-offers.js";
+export { channelFor, readNewApiTopupInfo, readSub2Checkout };
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const EXTENSION_DIR = path.resolve(here, "..");
@@ -22,25 +24,6 @@ const NEW_API_ORDERS_PATH = "/api/user/topup/self?page=1&page_size=20";
 const SUB2_CHECKOUT_PATH = "/api/v1/payment/checkout-info";
 const SUB2_ORDERS_PATH = "/api/v1/payment/orders/my?page=1&page_size=20";
 
-// 两套后台的渠道名映射到 normalizeRechargePayments 认的六个值。
-const CHANNEL_BY_TYPE = {
-  alipay: "alipay",
-  wxpay: "wechat",
-  wechat: "wechat",
-  stripe: "stripe",
-  antom: "card",
-  antom_card: "card",
-  antom_wechat: "wechat",
-  antom_applepay: "other",
-  antom_googlepay: "other",
-  sunrate: "card",
-  ccpayment: "crypto",
-  stablepay: "crypto"
-};
-
-export function channelFor(value) {
-  return CHANNEL_BY_TYPE[String(value || "").trim().toLowerCase()] || "other";
-}
 const STATUS_PATHS = ["/api/status", "/api/v1/status", "/status"];
 const AFF_PATH = "/api/user/aff";
 const TIMEOUT_MS = 12_000;
@@ -133,41 +116,7 @@ async function requestJson(url, headers = {}) {
     clearTimeout(timer);
   }
 }
-// New API 的 /api/user/topup/info：档位赠送、渠道费率、门槛都在这。
-export function readNewApiTopupInfo(json) {
-  const data = json?.data;
-  if (!data || typeof data !== "object") return null;
-  const channels = [];
-  for (const method of Array.isArray(data.pay_methods) ? data.pay_methods : []) {
-    const type = String(method?.type || "").trim();
-    if (!type) continue;
-    // fee_rate 的单位是百分比："1" 表示 1%，不是 100%。
-    const feeRate = Number(method?.fee_rate);
-    const minAmount = Number(method?.min_topup);
-    channels.push({
-      channel: channelFor(type),
-      type,
-      name: String(method?.name || type),
-      ...(Number.isFinite(feeRate) && feeRate > 0 ? { feeRate: feeRate / 100 } : {}),
-      ...(Number.isFinite(minAmount) && minAmount > 0 ? { minAmount } : {})
-    });
-  }
-  const bonusTiers = [];
-  const bonus = data.amount_bonus && typeof data.amount_bonus === "object" ? data.amount_bonus : {};
-  for (const [amount, bonusAmount] of Object.entries(bonus)) {
-    const faceAmount = Number(amount);
-    const value = Number(bonusAmount);
-    if (!Number.isFinite(faceAmount) || faceAmount <= 0 || !Number.isFinite(value)) continue;
-    bonusTiers.push({ amount: faceAmount, bonus: value });
-  }
-  return {
-    backend: "new-api",
-    channels,
-    bonusTiers: bonusTiers.sort((left, right) => left.amount - right.amount),
-    minAmount: Number(data.min_topup) || null,
-    notice: String(data.recharge_notice || "").trim().slice(0, 200) || null
-  };
-}
+// The shared parser preserves the developer script's established output contract.
 
 // New API 的 /api/user/topup/self：每单都带收银台金额，直接就是实证。
 export function readNewApiTopupOrders(json) {
@@ -198,42 +147,7 @@ export function readNewApiTopupOrders(json) {
   return payments;
 }
 
-// Sub2API 的 /api/v1/payment/checkout-info：渠道、门槛、赠送档位。
-export function readSub2Checkout(json) {
-  const data = json?.data;
-  if (!data || typeof data !== "object") return null;
-  const channels = [];
-  const methods = data.methods && typeof data.methods === "object" ? data.methods : {};
-  for (const [type, method] of Object.entries(methods)) {
-    const feeRate = Number(method?.fee_rate);
-    const minAmount = Number(method?.single_min);
-    channels.push({
-      channel: channelFor(type),
-      type,
-      name: String(method?.label || method?.name || type),
-      currency: String(method?.currency || "").toUpperCase() || null,
-      ...(Number.isFinite(feeRate) && feeRate > 0 ? { feeRate: feeRate / 100 } : {}),
-      ...(Number.isFinite(minAmount) && minAmount > 0 ? { minAmount } : {})
-    });
-  }
-  const bonusTiers = [];
-  const tiers = Array.isArray(data.recharge_bonus_tiers) ? data.recharge_bonus_tiers : [];
-  for (const entry of tiers) {
-    for (const [amount, rate] of Object.entries(entry && typeof entry === "object" ? entry : {})) {
-      const faceAmount = Number(amount);
-      const value = Number(rate);
-      if (!Number.isFinite(faceAmount) || faceAmount <= 0 || !Number.isFinite(value)) continue;
-      bonusTiers.push({ amount: faceAmount, bonusRate: value });
-    }
-  }
-  return {
-    backend: "sub2api",
-    channels,
-    bonusTiers: bonusTiers.sort((left, right) => left.amount - right.amount),
-    minAmount: Number(data.global_min) || null,
-    helpText: String(data.help_text || "").trim().slice(0, 200) || null
-  };
-}
+// The shared parser preserves the developer script's established output contract.
 
 // Sub2API 的 /api/v1/payment/orders/my：pay_amount 就是收银台金额。
 export function readSub2Orders(json) {

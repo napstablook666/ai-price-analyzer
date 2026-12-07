@@ -5,6 +5,8 @@ import { NORMALIZED_PRICE_FIELDS } from "./price-fields.js";
 import { buildStationRequest } from "./request-strategy.js";
 import { RECHARGE_STATUS_ENDPOINT, parseRechargeStatus } from "./recharge.js";
 
+import { createRechargeOffer, parseRechargeOffer } from "./recharge-offers.js";
+import { RECHARGE_OFFER_AUX_KEY } from "./provider-registry.js";
 // 媒体报价对象（如 Sidrune /data/pricing[].media.prices[]）里的 input/output 是
 // text|image|video 这类维度标签，不是价格。这类对象一定带 unit 键，拿它区分，
 // 别把维度当价格做数值校验。其他没有 unit 的 input/output 仍按价格严格校验。
@@ -23,12 +25,6 @@ function hasInvalidPricingValue(value, priceKeys, depth = 0) {
     return current && typeof current === "object" && hasInvalidPricingValue(current, priceKeys, depth + 1);
   });
 }
-
-
-
-
-
-
 // 站点偶尔一次握手失败就抛 TypeError: Failed to fetch，重试一次多半就好了，
 // 不该让这一站直接记成失败。
 const TRANSIENT_NETWORK_PATTERN = /Failed to fetch|NetworkError|net::ERR_|ERR_CONNECTION|ERR_TIMED_OUT|ERR_NAME_NOT_RESOLVED|ERR_NETWORK_CHANGED|ERR_INTERNET_DISCONNECTED|采集页面加载失败|采集页面加载超时/i;
@@ -257,7 +253,7 @@ function auxIssue(key, reason, detail) {
 // 看起来和「这个站本来就没分组」一模一样。把失败记成 issues 一路带到快照上，
 // 界面才能标「部分解析」，而不是装作正常。
 async function attachAuxiliary(station, payload, strategy, { fetchImpl, pageFetch }) {
-  const specs = Array.isArray(strategy?.aux) ? strategy.aux : [];
+  const specs = Array.isArray(strategy?.aux) ? strategy.aux.filter(spec => spec?.purpose !== "recharge") : [];
   const untouched = { payload, issues: [] };
   if (!specs.length || !payload || typeof payload !== "object" || Array.isArray(payload)) return untouched;
   const auxiliary = {};
@@ -312,10 +308,77 @@ async function attachAuxiliary(station, payload, strategy, { fetchImpl, pageFetc
 }
 
 // 普通采集不探测充值状态；显式开发探测只读公开状态，不创建订单。
-async function withRecharge(station, snapshot, { probeRecharge = false, fetchImpl = fetch, pageFetch } = {}) {
-  if (!snapshot || probeRecharge !== true) return snapshot;
+async function withRechargeOffer(station, snapshot, { collection, fetchImpl = fetch, pageFetch } = {}) {
+  if (!snapshot || snapshot.rawMeta?.url === "manual://station-config") return snapshot;
+  const specs = Array.isArray(collection?.request?.aux)
+    ? collection.request.aux.filter(spec => spec?.purpose === "recharge")
+    : [];
+  if (!specs.length) return snapshot;
+  const checkedAt = Date.now();
+  const spec = specs[0];
+  let endpoint;
+  try {
+    endpoint = new URL(spec.endpoint, station.baseUrl);
+  } catch {
+    const fallback = new URL("/", station.baseUrl).toString();
+    return { ...snapshot, rechargeOffer: createRechargeOffer(spec, fallback, "unsupported", "invalid-endpoint", checkedAt) };
+  }
+  if (specs.length !== 1 || spec?.key !== RECHARGE_OFFER_AUX_KEY || !["new-api", "sub2api"].includes(spec?.format)) {
+    return { ...snapshot, rechargeOffer: createRechargeOffer(spec, endpoint.toString(), "unsupported", "invalid-declaration", checkedAt) };
+  }
+  let base;
+  try {
+    base = new URL(station.baseUrl);
+  } catch {
+    return { ...snapshot, rechargeOffer: createRechargeOffer(spec, endpoint.toString(), "unsupported", "invalid-base-url", checkedAt) };
+  }
+  if (endpoint.origin !== base.origin) {
+    return { ...snapshot, rechargeOffer: createRechargeOffer(spec, endpoint.toString(), "unsupported", "cross-origin-endpoint", checkedAt) };
+  }
+  const context = spec.context || "inherit";
+  if (!["inherit", "page"].includes(context)) {
+    return { ...snapshot, rechargeOffer: createRechargeOffer(spec, endpoint.toString(), "unsupported", "invalid-context", checkedAt) };
+  }
+  const requestStrategy = { ...collection.request, ...spec, method: "GET", body: undefined };
+  const usePage = context === "page" || station.mode === "page";
+  if (usePage && !pageFetch) {
+    return { ...snapshot, rechargeOffer: createRechargeOffer(spec, endpoint.toString(), "failed", "page-context-unavailable", checkedAt) };
+  }
+  try {
+    const request = buildStationRequest(station, endpoint.toString(), requestStrategy);
+    const response = usePage
+      ? await pageFetch(request.pageRequest)
+      : await fetchImpl(endpoint.toString(), {
+        method: request.method,
+        headers: request.headers,
+        body: request.body,
+        credentials: request.credentials
+      });
+    const status = Number(response?.status) || 0;
+    if (!response || response.ok === false || status >= 400) {
+      const authFailure = status === 401 || status === 403
+        || requestStrategy.pageAuth?.sessionFailureStatuses?.includes(status);
+      const state = authFailure ? "needsLogin" : "failed";
+      const issue = status ? `${authFailure ? "auth" : "http"}-${status}` : "request-failed";
+      return { ...snapshot, rechargeOffer: createRechargeOffer(spec, endpoint.toString(), state, issue, checkedAt) };
+    }
+    const body = typeof response.json === "function" ? await readResponse(response) : response.body;
+    return { ...snapshot, rechargeOffer: parseRechargeOffer(body, spec, endpoint.toString(), checkedAt) };
+  } catch (error) {
+    const message = String(error?.message || error || "");
+    const authFailure = /会话已失效|请先登录|unauthorized|authentication required/i.test(message);
+    return {
+      ...snapshot,
+      rechargeOffer: createRechargeOffer(spec, endpoint.toString(), authFailure ? "needsLogin" : "failed", authFailure ? "auth-required" : "network-error", checkedAt)
+    };
+  }
+}
+
+async function withRecharge(station, snapshot, { probeRecharge = false, fetchImpl = fetch, pageFetch, collection } = {}) {
+  const withOffer = await withRechargeOffer(station, snapshot, { collection, fetchImpl, pageFetch });
+  if (!withOffer || probeRecharge !== true) return withOffer;
   const recharge = await probeRechargeRate(station, { fetchImpl, pageFetch });
-  return recharge ? { ...snapshot, recharge } : snapshot;
+  return recharge ? { ...withOffer, recharge } : withOffer;
 }
 
 export async function probeRechargeRate(station, { fetchImpl = fetch, pageFetch } = {}) {

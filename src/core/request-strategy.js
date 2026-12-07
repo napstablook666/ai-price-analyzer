@@ -74,8 +74,10 @@ export function resolveStationCollection(stationInput = {}) {
 export function buildStationRequest(station, url, strategy) {
   if (!strategy) throw new Error("buildStationRequest requires a resolved request strategy");
   const headers = headersFor(station, strategy);
-  const method = String(station.adapter?.method || "GET").toUpperCase() === "POST" ? "POST" : "GET";
-  const body = method === "POST" ? station.adapter?.body || undefined : undefined;
+  const configuredMethod = strategy.method ?? station.adapter?.method;
+  const method = String(configuredMethod || "GET").toUpperCase() === "POST" ? "POST" : "GET";
+  const configuredBody = Object.hasOwn(strategy, "body") ? strategy.body : station.adapter?.body;
+  const body = method === "POST" ? configuredBody || undefined : undefined;
   if (body) headers["Content-Type"] ||= "application/json";
   // Only strategy-approved headers cross into the page-world bridge.
   const pageHeaders = { Accept: headers.Accept };

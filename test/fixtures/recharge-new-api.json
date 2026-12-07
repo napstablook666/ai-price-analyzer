@@ -1,0 +1,14 @@
+{
+  "data": {
+    "amount_bonus": { "100": 2, "200": 5, "500": 12, "1000": 25, "2000": 50 },
+    "amount_options": [10, 20, 50, 100, 200, 500],
+    "cny_per_usd": 7.3,
+    "min_topup": 10,
+    "pay_methods": [
+      { "type": "alipay", "name": "支付宝（推荐）", "min_topup": "10" },
+      { "type": "wxpay", "name": "微信充值", "fee_rate": "1" }
+    ],
+    "enable_online_topup": true,
+    "recharge_notice": "充 {{amount}} 元到账 {{credited}} 元，已含活动优惠。"
+  }
+}

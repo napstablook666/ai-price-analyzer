@@ -152,6 +152,30 @@ export function requestPolicy(endpoint, options = {}) {
     aux: Array.isArray(options.aux) ? options.aux : []
   };
 }
+export const RECHARGE_OFFER_AUX_KEY = "rechargeOffer";
+
+export function rechargeOfferAux(options = {}) {
+  const endpoint = String(options.endpoint || "").trim();
+  const format = options.format;
+  const context = options.context || "inherit";
+  if (!endpoint) throw new TypeError("rechargeOfferAux requires an endpoint");
+  if (!["new-api", "sub2api"].includes(format)) throw new TypeError("rechargeOfferAux format must be new-api or sub2api");
+  if (!["inherit", "page"].includes(context)) throw new TypeError("rechargeOfferAux context must be inherit or page");
+  const credentials = options.credentials;
+  if (credentials !== undefined && !["omit", "same-origin", "include"].includes(credentials)) throw new TypeError("rechargeOfferAux credentials is invalid");
+  return {
+    key: RECHARGE_OFFER_AUX_KEY,
+    purpose: "recharge",
+    endpoint,
+    format,
+    method: "GET",
+    body: undefined,
+    context,
+    ...(credentials ? { credentials } : {}),
+    ...(options.pageAuth ? { pageAuth: options.pageAuth } : {}),
+    pageHeaders: Array.isArray(options.pageHeaders) ? options.pageHeaders.filter(value => typeof value === "string") : []
+  };
+}
 
 function publicPricingEndpoint(hostname) {
   if (hostname === "soleapi.com") return "/api/public/models";
