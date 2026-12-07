@@ -408,7 +408,11 @@ test("station configuration renders all persisted offer conditions and retains c
     };
     await putSnapshot({ ...snapshot, id: "ui-success", rechargeOffer: success });
     const saved = (await getStationRechargeOffers([snapshot.stationId]))[snapshot.stationId];
-    const view = stationConfigHarness(saved);
+    assert.equal(saved.lastAttempt.status, "ok");
+    const lastAttempt = structuredClone(saved.lastAttempt);
+    const lastSuccess = structuredClone(saved.lastSuccess);
+    assert.notStrictEqual(lastAttempt, lastSuccess);
+    const view = stationConfigHarness({ lastAttempt, lastSuccess });
     assert.match(view.html, /已采集，待核验/);
     assert.equal(evidenceValue(view.html, "最低充值"), "0");
     assert.doesNotMatch(view.html, /本次未更新充值方案/);
