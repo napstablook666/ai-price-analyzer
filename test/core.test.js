@@ -9,7 +9,7 @@ import { collectStation as collectPreparedStation } from "../src/core/collectors
 import { ALL_IN_ONE_MODELS_ENDPOINT, CENTOS_PRICING_ENDPOINT, HEPINGAN_CHANNELS_ENDPOINT, WINDHUB_PRICING_ENDPOINT, PROVIDER_REGISTRY, prepareStationInput, providerById, providerForStation } from "../src/core/provider-registry.js";
 import { AIAPI_EFFECTIVE_PRICE_FIELDS, AIAPI_GROUP_PRICE_FIELDS, AIAPI_PRICE_KEYS } from "../src/core/aiapi-contract.js";
 import { buildStationRequest, resolveStationCollection } from "../src/core/request-strategy.js";
-import { addRecommendationStatus, buildComparisonRows, currencyToRmb, filterComparisonsByMode, getProxyPriceQuote, summarizeComparisons, workloadCost } from "../src/core/pricing.js";
+import { addRecommendationStatus, buildComparisonRows, currencyToRmb, filterComparisonsByMode, getProxyPriceQuote, pickPrimaryOfficial, summarizeComparisons, workloadCost } from "../src/core/pricing.js";
 import { getPartialDiagnostics } from "../src/core/partial-diagnostics.js";
 import { createDashboardIndex, emptyStateCopy, matchesModelQueries, modeSwitchFilters, paginateRows, parsePageInput, debounce, pendingSitePlugins, rowBandClasses } from "../src/dashboard-index.js";
 import { dashboardPriceLines, formatSourcePrice } from "../src/dashboard-pricing.js";
@@ -1388,6 +1388,78 @@ test("maps OpenRouter USD credits to the unified CREDITS benchmark", () => {
   assert.equal(offer.officialMonthlyCost, 56);
 });
 
+test("primary official selection preserves name ranks, unavailable costs and stable ties", () => {
+  const first = { name: "gpt-4o", monthlyCost: 9 };
+  const tied = { name: "gpt-4o", monthlyCost: 9 };
+  const canonical = { name: "gpt_4o", monthlyCost: 1 };
+  const decorated = { name: "gpt-4o:batch", monthlyCost: 0 };
+  const candidates = Object.freeze([decorated, canonical, first, tied]);
+  assert.equal(pickPrimaryOfficial(candidates, "OpenAI:gpt-4o"), first);
+  assert.equal(pickPrimaryOfficial([decorated, canonical], "gpt-4o"), decorated);
+  assert.equal(pickPrimaryOfficial([tied, first], "gpt-4o"), tied);
+
+  const missing = { name: "m", monthlyCost: null };
+  const infinite = { name: "m", monthlyCost: Infinity };
+  const invalid = { name: "m", monthlyCost: NaN };
+  const finite = { name: "m", monthlyCost: 7 };
+  assert.equal(pickPrimaryOfficial([missing, infinite, invalid, finite], "m"), finite);
+  assert.equal(pickPrimaryOfficial([missing, infinite, invalid], "m"), missing);
+  assert.equal(pickPrimaryOfficial([{ name: "z", monthlyCost: 1 }, { name: "a", monthlyCost: 1 }], "other").name, "a");
+  assert.equal(pickPrimaryOfficial([], "m"), null);
+  assert.equal(pickPrimaryOfficial([first], "unrelated"), first);
+  assert.equal(pickPrimaryOfficial([undefined, first], "gpt-4o"), first);
+  assert.equal(pickPrimaryOfficial([undefined], "gpt-4o"), null);
+  assert.equal(pickPrimaryOfficial([, first], "gpt-4o"), first);
+});
+
+test("comparison keeps the primary official and complete candidate ordering for rank and cost ties", () => {
+  const modelName = "gpt-4o";
+  const usage = { input: TOKENS_PER_MILLION, output: TOKENS_PER_MILLION };
+  const cases = [
+    {
+      models: [
+        { id: "batch", name: "gpt-4o:batch", input: 1, output: 1 },
+        { id: "equivalent", name: "gpt_4o", input: 0.5, output: 0.5 },
+        { id: "first", name: modelName, input: 3, output: 3, provider: "first" },
+        { id: "tie", name: modelName, input: 3, output: 3, provider: "tie" }
+      ],
+      provider: "first",
+      names: [modelName, "gpt_4o", "gpt-4o:batch", modelName],
+      providers: ["first", "test", "test", "tie"],
+      costs: [6, 1, 2, 6]
+    },
+    {
+      models: [
+        { id: "missing", name: "gpt-4o:batch" },
+        { id: "infinite", name: modelName, input: Number.MAX_VALUE, output: Number.MAX_VALUE },
+        { id: "finite", name: modelName, input: 2, output: 2, provider: "finite" }
+      ],
+      provider: "finite",
+      names: [modelName, "gpt-4o:batch", modelName],
+      providers: ["finite", "test", "test"],
+      costs: [4, 0, null]
+    }
+  ];
+  for (const item of cases) {
+    const references = { models: item.models.map(model => ({ provider: "test", aliases: [modelName], ...model })) };
+    const [comparison] = buildComparisonRows({
+      stations: [{ id: "primary", name: "Primary", rechargeRate: 1, rechargeRateVerified: true, priceCurrencyVerified: true }],
+      snapshots: [{ stationId: "primary", collectedAt: 1, status: "success", normalized: { data: [{ model_name: modelName, input_price: 1, output_price: 1, price_currency: "CNY" }] } }],
+      references, usage
+    });
+    assert.equal(comparison.offers.length, 1);
+    const offer = comparison.offers[0];
+    assert.equal(offer.primaryOfficialName, modelName);
+    assert.equal(offer.provider, item.provider);
+    assert.equal(offer.officialCandidateCount, item.models.length);
+    assert.equal(offer.matchCandidateCount, item.models.length);
+    assert.deepEqual(offer.officialCandidates.map(candidate => candidate.name), item.names);
+    assert.deepEqual(offer.officialCandidates.map(candidate => candidate.provider), item.providers);
+    assert.deepEqual(offer.officialCandidates.map(candidate => candidate.monthlyCost), item.costs);
+    assert.equal(offer.officialMonthlyCost, item.costs[0]);
+    assert.equal(offer.diffPercent, ((2 - item.costs[0]) / item.costs[0]) * 100);
+  }
+});
 test("fetches a dated USD/CNY reference and falls back to an independent provider", async () => {
   const now = Date.parse("2026-11-21T12:00:00Z");
   const quote = { result: "success", base_code: "USD", rates: { CNY: 6.69198 }, time_last_update_unix: Date.parse("2026-11-21T00:00:00Z") / 1000 };

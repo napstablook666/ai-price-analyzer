@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { exchangeRateInfo } from "../src/core/exchange-rate.js";
 import { buildComparisonRows, pickPrimaryOfficial } from "../src/core/pricing.js";
 import { buildMonthlyCostRankings, createDashboardRowsCache, deltaTone, paginateRows, modeSwitchFilters, monthlyCostBarWidth, monthlyCostRankingFor } from "../src/dashboard-index.js";
 import { effectiveMonthlyCost } from "../src/shared/monthly-cost.js";
@@ -197,6 +199,61 @@ test("monthly cost rankings use every filtered offer and keep the whole ranking"
   assert.equal(monthlyCostBarWidth(20, 100), 20);
 });
 
+test("dashboard render passes recalculate rates and monthly costs after data changes or errors", () => {
+  const script = readFileSync(new URL("../src/dashboard.js", import.meta.url), "utf8");
+  const start = script.indexOf("let activeRenderPass = null;");
+  const end = script.indexOf('// 页面一打开就核契约', start);
+  assert.ok(start >= 0 && end > start);
+  const state = { data: { settings: { exchangeRateMode: "manual", exchangeRate: 7 }, references: {} } };
+  const calls = { rate: 0, cost: 0 };
+  const context = { state,
+    exchangeRateInfo: (...args) => { calls.rate++; return exchangeRateInfo(...args); },
+    effectiveMonthlyCost: row => { calls.cost++; return effectiveMonthlyCost(row); }
+  };
+  runInNewContext(script.slice(start, end), context);
+  const { withRenderPass, exchangeRateInfoForRender, monthlyCostForRender } = context;
+  const paid = { canonicalModel: "model-a", monthlyCost: 100, monthlyCostPaid: 80 };
+  const missing = { canonicalModel: "model-a", monthlyCost: null, monthlyCostPaid: null };
+  const free = { canonicalModel: "model-a", monthlyCost: 0, monthlyCostPaid: 0 };
+  const rows = [paid, missing, free];
+  const pass = () => withRenderPass(() => {
+    const rate = exchangeRateInfoForRender();
+    assert.equal(exchangeRateInfoForRender(), rate);
+    const costs = rows.map(monthlyCostForRender);
+    const rankings = buildMonthlyCostRankings(rows, monthlyCostForRender);
+    assert.deepEqual(rankings, buildMonthlyCostRankings(rows));
+    withRenderPass(() => {
+      assert.equal(exchangeRateInfoForRender(), rate);
+      assert.deepEqual(rows.map(monthlyCostForRender), costs);
+    });
+    return { rate, costs };
+  });
+  assert.deepEqual(pass().costs, [80, null, 0]);
+  assert.deepEqual(calls, { rate: 1, cost: 3 });
+  state.data = { settings: { exchangeRateMode: "manual", exchangeRate: 8 }, references: {} };
+  paid.monthlyCostPaid = 60;
+  const next = pass();
+  assert.equal(next.rate.rate, 8);
+  assert.deepEqual(next.costs, [60, null, 0]);
+  assert.deepEqual(calls, { rate: 2, cost: 6 });
+  assert.throws(() => withRenderPass(() => {
+    exchangeRateInfoForRender();
+    monthlyCostForRender(paid);
+    throw new Error("render interrupted");
+  }), /render interrupted/);
+  paid.monthlyCostPaid = 50;
+  assert.equal(pass().costs[0], 50);
+  assert.deepEqual(calls, { rate: 4, cost: 10 });
+  // Calls outside a render pass still observe the latest values immediately.
+  assert.equal(monthlyCostForRender(paid), 50);
+  paid.monthlyCostPaid = 40;
+  assert.equal(monthlyCostForRender(paid), 40);
+  assert.equal(exchangeRateInfoForRender().rate, 8);
+  state.data.settings.exchangeRate = 9;
+  assert.equal(exchangeRateInfoForRender().rate, 9);
+  assert.deepEqual(calls, { rate: 6, cost: 12 });
+});
+
 test("dashboard rows cache reuses derived results for paging and invalidates data or filter changes", () => {
   const cached = createDashboardRowsCache();
   const rows = Array.from({ length: 60 }, (_, index) => ({ canonicalModel: "model-a", monthlyCost: index + 1 }));
@@ -261,9 +318,9 @@ test("dashboard aligns price matrices and exposes same-model monthly cost rankin
   assert.match(script, /const items = entries\.map\(entry =>/);
   assert.match(script, /revealMonthlyCostCurrent\(panel\)/);
   assert.match(script, /querySelector\("\.monthly-cost-ranking-item\.is-current"\)/);
-  assert.match(script, /buildMonthlyCostRankings\(filtered\)/);
+  assert.match(script, /buildMonthlyCostRankings\(filtered,\s*monthlyCostForRender\)/);
   assert.match(script, /monthlyCostRankingFor\(row, monthlyCostRankings\)/);
-  assert.match(script, /monthlyCostBarWidth\(effectiveMonthlyCost\(row\), ranking\.baseline\)/);
+  assert.match(script, /monthlyCostBarWidth\(monthlyCostForRender\(row\), ranking\.baseline\)/);
   // 浮层只挂在长条上：金额只是文字，长条要停够 MONTHLY_COST_OPEN_DELAY 才弹。
   assert.equal(script.includes('class="cost-amount" data-monthly-cost-trigger'), false);
   assert.match(script, /function monthlyCostSummaryMarkup\(row, currency\) \{/);

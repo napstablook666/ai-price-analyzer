@@ -80,6 +80,32 @@ const state = {
   refreshStationQuery: "",
   refreshStationOptionsKey: ""
 };
+// These WASM-derived values are reused only while one synchronous render pass is active.
+let activeRenderPass = null;
+
+function withRenderPass(callback) {
+  if (activeRenderPass) return callback();
+  activeRenderPass = { monthlyCosts: new WeakMap(), exchangeRateInfo: undefined, hasExchangeRateInfo: false };
+  try { return callback(); }
+  finally { activeRenderPass = null; }
+}
+
+function exchangeRateInfoForRender(settings = state.data?.settings, references = state.data?.references) {
+  if (!activeRenderPass) return exchangeRateInfo(settings, references);
+  if (!activeRenderPass.hasExchangeRateInfo) {
+    activeRenderPass.exchangeRateInfo = exchangeRateInfo(settings, references);
+    activeRenderPass.hasExchangeRateInfo = true;
+  }
+  return activeRenderPass.exchangeRateInfo;
+}
+
+function monthlyCostForRender(row) {
+  if (!activeRenderPass || row === null || (typeof row !== "object" && typeof row !== "function")) return effectiveMonthlyCost(row);
+  const cache = activeRenderPass.monthlyCosts;
+  if (!cache.has(row)) cache.set(row, effectiveMonthlyCost(row));
+  return cache.get(row);
+}
+
 // 页面一打开就核契约：缺的节点一次列全，不再等到某个按钮被点开才炸。
 assertDomContract("dashboard.html", DASHBOARD_HTML_IDS);
 const $ = makeQuery("dashboard.html", DASHBOARD_HTML_IDS);
@@ -94,7 +120,7 @@ const PRICING_REASON_LABELS = { currency_unverified: "币种待核验", cache_wr
 function formatPrice(value, currency = "CNY", precision = 4) {
   const number = Number(value);
   if (value === null || value === undefined || !Number.isFinite(number)) return "—";
-  const rate = exchangeRateInfo(state.data?.settings, state.data?.references).rate;
+  const rate = exchangeRateInfoForRender().rate;
   const displayValue = currency === "USD" ? number / rate : number;
   const symbol = currency === "USD" ? "$" : currency === "CREDITS" ? "CR" : "¥";
   return precision === 4 ? formatMoney(displayValue, symbol) : `${symbol}${displayValue.toFixed(precision)}`;
@@ -148,7 +174,7 @@ function collapseToCheapestGroup(rows) {
   const cheapest = new Map();
   for (const row of rows) {
     const key = [row.stationId, row.modelName, row.canonicalModel, row.requestUnit || ""].join("\u0000");
-    const cost = effectiveMonthlyCost(row);
+    const cost = monthlyCostForRender(row);
     const best = cheapest.get(key);
     if (!best || (Number.isFinite(cost) && (!Number.isFinite(best.cost) || cost < best.cost))) cheapest.set(key, { row, cost });
   }
@@ -319,7 +345,7 @@ function groupFacetStats(rows) {
     if (!name) continue;
     const entry = stats.get(name) || { models: new Set(), cost: 0 };
     entry.models.add(row.canonicalModel || row.modelName);
-    const cost = effectiveMonthlyCost(row);
+    const cost = monthlyCostForRender(row);
     if (Number.isFinite(cost)) entry.cost += cost;
     stats.set(name, entry);
   }
@@ -327,6 +353,7 @@ function groupFacetStats(rows) {
 }
 
 function renderFacetFilters(rows) {
+  if (!activeRenderPass) return withRenderPass(() => renderFacetFilters(rows));
   const currency = state.data?.settings?.defaultCurrency || "CNY";
   const groupStats = groupFacetStats(rows);
   for (const key of state.comparisonMode === "public" ? ["group"] : ["provider", "group"]) {
@@ -347,6 +374,13 @@ function renderFacetFilters(rows) {
       : `<span class="facet-empty">暂无可选项</span>`;
     filterFacetOptions(key);
   }
+}
+
+function renderFacetsAndRows(rows) {
+  return withRenderPass(() => {
+    renderFacetFilters(rows);
+    renderRows();
+  });
 }
 
 // 「常用」只占一个按钮：点开是个小浮层，套用、存为常用、点掉单个 chip 都在里面。
@@ -449,8 +483,7 @@ function applyProviderFavorite() {
     toast(`已套用常用：${kept.length} 个供应商`);
   }
   saveProviderFilter(state.filters.provider);
-  renderFacetFilters(state.rows);
-  renderRows();
+  renderFacetsAndRows(state.rows);
   closeFacetFavoritePanel();
 }
 
@@ -548,7 +581,7 @@ function billingModeTagMarkup(row) {
 function sortValue(row, key) {
   if (key === "model") return `${row.displayName} ${row.modelName}`;
   if (key === "blendedUnitPrice") return unitPriceSortValue(row);
-  if (key === "monthlyCost") return effectiveMonthlyCost(row);
+  if (key === "monthlyCost") return monthlyCostForRender(row);
   return row[key];
 }
 function compareSortValues(left, right, direction) {
@@ -893,6 +926,7 @@ function stationSiteLinkMarkup(station, row) {
   return `<a class="station-site-link" href="${escapeHtml(station.baseUrl)}" target="_blank" rel="noopener noreferrer" title="打开 ${escapeHtml(station.baseUrl)}" aria-label="打开站点：${escapeHtml(row.stationName)}">${logo}${name}${icon("arrow-up-right", { size: 13, className: "icon station-link-icon" })}</a>`;
 }
 function renderRows() {
+  if (!activeRenderPass) return withRenderPass(renderRows);
   // 只有筛选/排序条件变化才重做全量派生数据；翻页和页大小变化复用同一份结果。
   closeMonthlyCostPanel();
 
@@ -903,7 +937,7 @@ function renderRows() {
   pageFilterKey = filterKey;
   const { filtered, monthlyCostRankings } = getDerivedRows(state.rows, filterKey, rows => {
     const filtered = sortRows(collapseToCheapestGroup(rows.filter(row => rowMatches(row, query))));
-    return { filtered, monthlyCostRankings: buildMonthlyCostRankings(filtered) };
+    return { filtered, monthlyCostRankings: buildMonthlyCostRankings(filtered, monthlyCostForRender) };
   });
   const pageSize = Number($("#page-size").value) || PAGE_SIZE;
   const page = paginateRows(filtered, state.page, pageSize);
@@ -1014,7 +1048,7 @@ function formatPaymentAmount(amount, currency) {
 
 // 金额只是显示，浮层只挂在下面那根长条上，免得鼠标扫过金额就弹东西。
 function monthlyCostSummaryMarkup(row, currency) {
-  const amount = formatPrice(effectiveMonthlyCost(row), row.costCurrency || currency);
+  const amount = formatPrice(monthlyCostForRender(row), row.costCurrency || currency);
   return `<strong class="cost-amount">${amount}</strong>`;
 }
 
@@ -1048,13 +1082,13 @@ function rechargeTierMarkup(row) {
 // 长条只做同模型月成本相对比较，放在单价单元格底部；名次和价差仍在月成本列。
 function monthlyCostRankTitle(row, currency, { rank, total, baseline }) {
   return rank
-    ? `同模型第 ${rank} / ${total} 名，实付月成本 ${formatPrice(effectiveMonthlyCost(row), row.costCurrency || currency)}；柱长按组内最高月成本 ${formatPrice(baseline, row.costCurrency || currency)} 归一`
+    ? `同模型第 ${rank} / ${total} 名，实付月成本 ${formatPrice(monthlyCostForRender(row), row.costCurrency || currency)}；柱长按组内最高月成本 ${formatPrice(baseline, row.costCurrency || currency)} 归一`
     : "月成本不可用，无法参与同模型排名";
 }
 
 // 长条是唯一能弹出排名的入口；排不出名次的报价（缺价、公益口径）不挂浮层。
 function monthlyCostChartMarkup(row, currency, ranking, index) {
-  const width = ranking.rank ? monthlyCostBarWidth(effectiveMonthlyCost(row), ranking.baseline) : null;
+  const width = ranking.rank ? monthlyCostBarWidth(monthlyCostForRender(row), ranking.baseline) : null;
   return cellChartMarkup({ width, title: monthlyCostRankTitle(row, currency, ranking), trigger: Boolean(ranking.rank), index });
 }
 
@@ -1086,7 +1120,7 @@ function renderReferenceStatus() {
   const count = ref.models?.length || 0;
   const fetched = ref.fetchedAt ? new Date(ref.fetchedAt) : null;
   $("#reference-status").textContent = count ? `基准价 ${count}` : "基准价未加载";
-  const rate = exchangeRateInfo(state.data?.settings, ref);
+  const rate = exchangeRateInfoForRender(state.data?.settings, state.data?.references);
   $("#reference-note").textContent = `1 USD ≈ ${rate.rate.toFixed(4)} CNY${rate.warning ? " · 待更新" : ""}`;
   $("#reference-dot").classList.toggle("is-live", count > 0);
   const warnings = ref.warnings?.length ? ref.warnings.join("；") : "";
@@ -1234,6 +1268,7 @@ function renderAuthStatus() {
 
 
 function render(data, { preservePage = false } = {}) {
+  if (!activeRenderPass) return withRenderPass(() => render(data, { preservePage }));
   state.data = data;
   state.pendingPlugins = pendingSitePlugins(data.sitePlugins);
   state.refreshInProgress = Boolean(data.refreshInProgress);
@@ -1325,8 +1360,7 @@ document.addEventListener("change", event => {
   const key = input.dataset.facetKey;
   state.filters[key] = facetSelection(key);
   if (key === "provider") saveProviderFilter(state.filters[key]);
-  renderFacetFilters(state.rows);
-  renderRows();
+  renderFacetsAndRows(state.rows);
 });
 document.addEventListener("input", event => {
   if (event.target.matches("input[data-model-filter]")) {
@@ -1511,8 +1545,7 @@ document.addEventListener("click", event => {
   const key = button.dataset.facetKey;
   state.filters[key] = button.dataset.facetAction === "all" ? null : [];
   if (key === "provider") saveProviderFilter(state.filters[key]);
-  renderFacetFilters(state.rows);
-  renderRows();
+  renderFacetsAndRows(state.rows);
 });
 $("#sort-by").addEventListener("change", event => { state.filters.sortBy = event.target.value; renderRows(); });
 $("#sort-secondary").addEventListener("change", event => { state.filters.sortSecondary = event.target.value; renderRows(); });
@@ -1531,8 +1564,7 @@ $("#reset-filters").addEventListener("click", () => {
   state.filters.cheapestGroupOnly = false;
   saveCheapestGroupOnly(false);
   $("#cheapest-group-only").checked = false;
-  renderFacetFilters(state.rows);
-  renderRows();
+  renderFacetsAndRows(state.rows);
 });
 $("#show-unmatched").addEventListener("change", event => { state.filters.showUnmatched = event.target.checked; renderRows(); });
 $("#cheapest-group-only").addEventListener("change", event => {

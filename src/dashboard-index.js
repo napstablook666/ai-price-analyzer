@@ -87,12 +87,12 @@ export function monthlyCostModelKey(row) {
   return row?.canonicalModel || row?.modelName || row?.displayName || "";
 }
 
-export function buildMonthlyCostRankings(rows = []) {
+export function buildMonthlyCostRankings(rows = [], monthlyCostForRow = effectiveMonthlyCost) {
   const byModel = new Map();
   rows.forEach((row, position) => {
     if (row?.stationCategory === "public" || row?.pricingUnavailable) return;
     // 有充值阶梯的站按落档后的实付金额排名，否则名次会和表里显示的金额对不上。
-    const rawMonthlyCost = effectiveMonthlyCost(row);
+    const rawMonthlyCost = monthlyCostForRow(row);
     if (rawMonthlyCost === null || rawMonthlyCost === undefined || rawMonthlyCost === "") return;
     const monthlyCost = Number(rawMonthlyCost);
     const key = monthlyCostModelKey(row);
