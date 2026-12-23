@@ -5835,7 +5835,7 @@ test("finishes refresh when error snapshot construction fails", async () => {
   assert.equal(progress.at(-1).completed, 1);
 });
 
-test("serializes page loading across different sites and cleans temporary tabs after request failure", async () => {
+test("serializes page loading across different sites and cleans temporary tabs after request failure", async () => withSnapshotDb([], async () => {
   const previousChrome = globalThis.chrome;
   const events = [];
   let nextTabId = 1;
@@ -5878,6 +5878,8 @@ test("serializes page loading across different sites and cleans temporary tabs a
 
   try {
     const { withPageFetch } = await import(`../src/service-worker.js?page-fetch-test=${Date.now()}`);
+    // 导入 worker 会启动插件注册；复用现有 DB 边界并等启动事务收尾。
+    await getStations();
     const run = (label, baseUrl) => withPageFetch({ id: label, name: label, baseUrl, mode: "page" }, undefined, async pageFetch => {
       events.push(`task:${label}`);
       const response = await pageFetch({ url: new URL("/api/v1/channels/available", baseUrl).toString() });
@@ -5902,7 +5904,7 @@ test("serializes page loading across different sites and cleans temporary tabs a
     if (previousChrome === undefined) delete globalThis.chrome;
     else globalThis.chrome = previousChrome;
   }
-});
+}));
 
 test("uses shared partial diagnostics in refresh progress", async () => {
   const progress = [];
