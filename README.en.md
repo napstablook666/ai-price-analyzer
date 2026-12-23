@@ -77,8 +77,8 @@ See the [installation guide](./docs/guide/install.md) for more detail.
 ## Quick Start
 
 1. Click the extension icon to open the dashboard, then use the gear to open station settings.
-2. Install a site plugin from the registry and add the station from the installed list. You can also enter a station URL and use station analysis to identify its configuration.
-3. Check the collection method, authentication, and top-up ratio. Save and refresh. If prompted, sign in to the station in the current browser and retry.
+2. Install a site plugin from **Discover plugins**. Most plugins add a station automatically; for address-specific plugins, use **Add station** under **Installed**. You can also enter a URL and use station analysis to identify its configuration.
+3. Under **Installed**, check the collection settings and top-up ratio. For stations that need authentication, expand the connection details and follow the prompts to sign in or save a token, then query the station's models.
 4. Return to the dashboard, choose a model, and review offers across stations and groups, including their matching status.
 5. Open the cost estimate settings under preferences and cost. Enter usage or sync the last 30 days from your local magpie gateway, then compare monthly costs.
 
