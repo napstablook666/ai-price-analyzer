@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import nodeTest from "node:test";
+import { runInNewContext } from "node:vm";
+import { getStationCredential, updateStationAuth } from "../src/shared/credentials.js";
+import { renewStationAuth } from "../src/core/renewal.js";
 import { PAGE_RUNTIME_FETCH_TYPE } from "../src/core/bridge-protocol.js";
 import { NORMALIZATION_VERSION } from "../src/core/normalizers.js";
 import { flattenComparisonRows, getProxyPriceQuote } from "../src/core/pricing.js";
@@ -82,11 +85,13 @@ function memoryDatabase(seed = {}) {
   };
 }
 
-function chromeApi({ pageResponses = {}, pageResponseHandlers = {}, existingTabs = [], removeError = null, deferTabLoad = false } = {}) {
+function chromeApi({ pageResponses = {}, pageResponseHandlers = {}, existingTabs = [], removeError = null, deferTabLoad = false, executeScript = null } = {}) {
   let listener;
   let nextTabId = 100;
   const tabsById = new Map(existingTabs.map(tab => [tab.id, clone(tab)]));
   const created = [], removed = [], pageRequests = [], runtimeMessages = [], tabQueries = [];
+  const alarmRecords = new Map();
+  const localValues = {};
   const sessionValues = {};
   let sessionSetError = null;
   const noOpEvent = { addListener() {}, removeListener() {} };
@@ -114,13 +119,18 @@ function chromeApi({ pageResponses = {}, pageResponseHandlers = {}, existingTabs
     fireAlarm(name) { return alarmEvent.emit({ name }); },
     setSessionError(error) { sessionSetError = error; },
     addUserTab(tab) { tabsById.set(tab.id, clone(tab)); nextTabId = Math.max(nextTabId, Number(tab.id) + 1); },
+    async updateUserTab(tabId, change) {
+      const tab = tabsById.get(tabId);
+      Object.assign(tab, change);
+      return updatedEvent.emit(tabId, clone(change), clone(tab));
+    },
     async completeTab(tabId) {
       const tab = tabsById.get(tabId);
       if (!tab) throw new Error("tab not found");
       tab.status = "complete";
-      return updatedEvent.emit(tabId, { status: "complete" });
+      return updatedEvent.emit(tabId, { status: "complete" }, clone(tab));
     },
-    reboot() { removedEvent.listeners.clear(); return import(`../src/service-worker.js?preflight-test=${workerSequence++}`); },
+    reboot() { removedEvent.listeners.clear(); updatedEvent.listeners.clear(); alarmEvent.listeners.clear(); return import(`../src/service-worker.js?preflight-test=${workerSequence++}`); },
     chrome: {
       runtime: {
         lastError: undefined,
@@ -130,9 +140,21 @@ function chromeApi({ pageResponses = {}, pageResponseHandlers = {}, existingTabs
         getURL: path => `chrome-extension://test-extension/${path}`,
         sendMessage(message, callback) { runtimeMessages.push(clone(message)); callback?.(); }
       },
-      alarms: { clear: async () => true, create() {}, onAlarm: alarmEvent },
+      alarms: {
+        getAll: async () => [...alarmRecords.values()].map(clone),
+        clear: async name => alarmRecords.delete(name),
+        create(name, options = {}) { alarmRecords.set(name, { name, scheduledTime: options.when || Date.now() }); },
+        onAlarm: alarmEvent
+      },
       storage: {
-        local: { get: async () => ({}), set: async () => {}, remove: async () => {} },
+        local: {
+          async get(keys) {
+            const requested = Array.isArray(keys) ? keys : [keys];
+            return Object.fromEntries(requested.filter(key => localValues[key] !== undefined).map(key => [key, clone(localValues[key])]));
+          },
+          async set(values) { Object.assign(localValues, clone(values)); },
+          async remove(keys) { for (const key of Array.isArray(keys) ? keys : [keys]) delete localValues[key]; }
+        },
         session: {
           async get(keys) {
             const requested = Array.isArray(keys) ? keys : [keys];
@@ -166,7 +188,8 @@ function chromeApi({ pageResponses = {}, pageResponseHandlers = {}, existingTabs
           Promise.resolve(response).then(value => callback({ ok: true, response: clone(value) }));
         }
       },
-      scripting: { async executeScript({ world }) { return [{ result: world === "MAIN" ? { current: true } : { version: 999 } }]; } }
+      declarativeNetRequest: { getSessionRules: async () => [], updateSessionRules: async () => {} },
+      scripting: { async executeScript(options) { return executeScript ? executeScript(options) : [{ result: options.world === "MAIN" ? { current: true } : { version: 999 } }]; } }
     }
   };
   return {
@@ -199,6 +222,8 @@ async function withWorker(seed, chromeOptions, callback) {
   try {
     await import(`../src/service-worker.js?preflight-test=${workerSequence++}`);
     await callback(worker, db.stores);
+    // dashboard 的到期保活是 fire-and-forget；先排空本轮微任务，再撤走 IndexedDB/Chrome 边界。
+    await new Promise(resolve => setImmediate(resolve));
   } finally {
     if (previousChrome === undefined) delete globalThis.chrome; else globalThis.chrome = previousChrome;
     if (previousIndexedDB === undefined) delete globalThis.indexedDB; else globalThis.indexedDB = previousIndexedDB;
@@ -840,6 +865,125 @@ test("restores preflight confirmation after a service-worker restart and reads u
     assert.deepEqual(worker.removed, []);
   });
 });
+
+test("saving anonymous price settings preserves managed login while auth changes, origin changes, and deletion clear it", async () => {
+  await withWorker({}, {}, async worker => {
+    const [station] = responseData(await worker.send("SAVE_STATIONS", { stations: [
+      { id: "fun123", name: "Fun123", baseUrl: "https://fun123.ai", enabled: true, auth: { type: "none" } }
+    ] }));
+    const now = Date.now();
+    const managed = await updateStationAuth(station.id, {
+      token: "managed-access", refreshToken: "managed-refresh", pageRefreshToken: "page-refresh",
+      status: "ok", expiresAt: now + 3600000, lastCheckedAt: now, lastRenewedAt: now
+    }, worker.chrome);
+    const [renamed] = responseData(await worker.send("SAVE_STATIONS", { stations: [{ ...station, name: "Renamed Fun123" }] }));
+    assert.deepEqual(await getStationCredential(station.id, worker.chrome), managed, "公开报价与插件管理的登录是独立状态，保存配置不能清掉续期凭据");
+    const data = responseData(await worker.send("GET_DASHBOARD"));
+    assert.equal(data.authStatus.find(row => row.stationId === station.id).connectionState, "verified");
+
+    // 工厂插件固定请求认证；用自定义站点覆盖用户切换认证类型的原有语义。
+    const custom = { ...renamed, id: "manual-auth", pluginId: "", baseUrl: "https://manual.example", auth: { type: "none" } };
+    responseData(await worker.send("SAVE_STATIONS", { stations: [custom] }));
+    await updateStationAuth(custom.id, managed, worker.chrome);
+    responseData(await worker.send("SAVE_STATIONS", { stations: [{ ...custom, auth: { type: "bearer", token: "manual-access" } }] }));
+    assert.equal((await getStationCredential(custom.id, worker.chrome)).refreshToken, "", "改变认证类型仍清除旧刷新凭据");
+    assert.equal((await getStationCredential(custom.id, worker.chrome)).token, "manual-access");
+    responseData(await worker.send("SAVE_STATIONS", { stations: [custom] }));
+    assert.equal((await getStationCredential(custom.id, worker.chrome)).token, "", "显式移除请求认证仍清除手动凭据");
+
+    await updateStationAuth(station.id, managed, worker.chrome);
+    const changed = responseData(await worker.send("SAVE_STATIONS", { stations: [{ ...renamed, baseUrl: "https://different.example" }] }));
+    assert.equal((await getStationCredential(station.id, worker.chrome)).refreshToken, "", "换站点地址不沿用旧凭据");
+    await updateStationAuth(station.id, managed, worker.chrome);
+    responseData(await worker.send("SAVE_STATIONS", { stations: [], removedIds: changed.map(row => row.id) }));
+    assert.equal((await getStationCredential(station.id, worker.chrome)).refreshToken, "", "删除站点仍删除凭据");
+  });
+});
+for (const mutation of ["delete", "origin", "auth", "uninstall"]) {
+  test(`真实配置入口 ${mutation} 使首次 Cookie 续期失效，迟到响应不重建凭据`, async t => {
+    const station = mutation === "auth"
+      ? { id: "manual-cookie", name: "Cookie", baseUrl: "https://manual-cookie.example", enabled: true, auth: { type: "none" } }
+      : { id: "clawcn", name: "ClawCn", pluginId: "clawcn", baseUrl: "https://api.claw-cn.org/pricing", enabled: true, auth: { type: "none" } };
+    const started = Promise.withResolvers();
+    const response = Promise.withResolvers();
+    t.mock.method(globalThis, "fetch", async () => { started.resolve(); return response.promise; });
+    await withWorker({ stations: [station] }, {}, async (worker, stores) => {
+      worker.chrome.cookies = { get: async () => ({ value: "fixture-session" }) };
+      const pending = mutation === "auth"
+        ? renewStationAuth(station, { kind: "cookie", cookieName: "fixture-session", refreshPath: "/refresh", accessTokenPath: "data.access_token", expiresAtPath: "data.access_expires_at" }, { chrome: worker.chrome })
+        : worker.send("AUTH_RENEW_NOW", { stationId: station.id });
+      await started.promise;
+      try {
+        if (mutation === "uninstall") responseData(await worker.send("UNINSTALL_PLUGIN", { id: "clawcn" }));
+        else if (mutation === "delete") responseData(await worker.send("SAVE_STATIONS", { stations: [], removedIds: [station.id] }));
+        else responseData(await worker.send("SAVE_STATIONS", { stations: [{
+          ...station, ...(mutation === "origin" ? { baseUrl: "https://new-origin.example/pricing", pluginId: "" } : { auth: { type: "bearer", token: "replacement-access" } })
+        }] }));
+      } finally {
+        response.resolve({ ok: true, status: 200, json: async () => ({ data: { access_token: "late-cookie-access", access_expires_at: Date.now() / 1000 + 3600 } }) });
+        const result = await pending;
+        if (mutation === "auth") assert.equal(result.skipped, "superseded");
+        else responseData(result);
+      }
+      const saved = await getStationCredential(station.id, worker.chrome);
+      assert.equal(saved.token, mutation === "auth" ? "replacement-access" : "");
+      assert.equal(saved.status, "unknown");
+      if (mutation === "delete" || mutation === "uninstall") assert.equal(stores.stations.has(station.id), false);
+      assert.deepEqual(worker.created, []);
+    });
+  });
+}
+
+test("login navigation captures fun123 credentials, rotates once, and alarm reuses persisted rotation after worker restart", async t => {
+  const now = Date.now();
+  const pageValues = new Map(Object.entries({ auth_token: "login-at", refresh_token: "login-rt", token_expires_at: String(now + 3600000) }));
+  const pageStorage = { getItem: key => pageValues.get(key) ?? null, setItem: (key, value) => pageValues.set(key, String(value)) };
+  const emptyStorage = { getItem: () => null };
+  const refreshRequests = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(String(url), "https://fun123.ai/api/v1/auth/refresh");
+    refreshRequests.push(JSON.parse(options.body).refresh_token);
+    const sequence = refreshRequests.length;
+    return { ok: true, status: 200, json: async () => ({ data: { access_token: `rotated-at-${sequence}`, refresh_token: `rotated-rt-${sequence}`, expires_in: 3600 } }) };
+  });
+  const stations = [{ id: "fun123", name: "Fun123", baseUrl: "https://fun123.ai/model-plaza", enabled: true }];
+  const tab = { id: 17, url: "https://fun123.ai/model-plaza", status: "loading", active: true };
+  await withWorker({ stations }, {
+    existingTabs: [tab],
+    executeScript: async ({ func, args }) => [{ result: clone(runInNewContext(`(${func.toString()})(...args)`, { localStorage: pageStorage, sessionStorage: emptyStorage, args })) }]
+  }, async worker => {
+    await worker.completeTab(17);
+    const first = await getStationCredential("fun123", worker.chrome);
+    assert.equal(first.status, "ok");
+    assert.equal(first.refreshToken, "rotated-rt-1");
+    assert.equal(pageValues.get("auth_token"), first.token);
+    assert.equal(pageValues.get("refresh_token"), first.refreshToken);
+    assert.ok(first.lastRenewedAt >= now);
+    let alarms = await worker.chrome.alarms.getAll();
+    assert.ok(alarms.find(alarm => alarm.name === "auth-keepalive:fun123")?.scheduledTime > Date.now());
+    await worker.updateUserTab(17, { url: "https://fun123.ai/usage" });
+    assert.deepEqual(refreshRequests, ["login-rt"], "SPA 页面变化复用有效验证，不反复刷新");
+    await worker.removeUserTab(17);
+    await worker.reboot();
+    await worker.chrome.storage.session.set({ "ai-price-analyzer:tokens": { fun123: { refreshToken: "obsolete-session-rt" } } });
+    const { setStationRenewal } = await import("../src/shared/credentials.js");
+    await setStationRenewal("fun123", { expiresAt: Date.now() - 1, lastCheckedAt: Date.now() - 3600000 }, worker.chrome);
+    await worker.fireAlarm("auth-keepalive:fun123");
+    const second = await getStationCredential("fun123", worker.chrome);
+    assert.deepEqual(refreshRequests, ["login-rt", "rotated-rt-1"]);
+    assert.equal(second.refreshToken, "rotated-rt-2");
+    assert.equal(second.status, "ok");
+    alarms = await worker.chrome.alarms.getAll();
+    assert.ok(alarms.find(alarm => alarm.name === "auth-keepalive:fun123")?.scheduledTime > Date.now());
+    worker.addUserTab({ ...tab, status: "complete" });
+    await worker.completeTab(17);
+    assert.equal(pageValues.get("refresh_token"), "rotated-rt-2", "重新打开页面先恢复最新轮换结果");
+    assert.equal(refreshRequests.length, 2);
+    assert.deepEqual(worker.created, []);
+    assert.deepEqual(worker.removed, []);
+  });
+});
+
 
 test("页面站点插件没加载上时也要预检，不能判成无需登录", () => {
   const station = { id: "hepingan", enabled: true, mode: "page", pluginId: "hepingan" };

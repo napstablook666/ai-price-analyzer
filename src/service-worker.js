@@ -1,7 +1,8 @@
 import { collectStation, createPageFetch } from "./core/collectors.js";
 import { DEFAULT_COOKIE_TTL_MS, applyPageRenewal, renewalFromProvider, renewStationAuth, tokenSavePatch } from "./core/renewal.js";
+import { syncStationPageAuth } from "./core/page-auth-sync.js";
 import { applyKeepaliveResult, authConfirmedFromRenewal, KEEPALIVE_ALARM_PREFIX, dueStationIds, keepaliveAlarmName, planKeepalive, planKeepaliveSweeps, resolveSweepStationIds } from "./core/auth-keepalive.js";
-import { authCapabilityStatusForStation } from "./core/auth-capabilities.js";
+import { authCapabilitiesForProvider, authCapabilityStatusesForStation } from "./core/auth-capabilities.js";
 import { PAGE_WINDOW_AUTH_RENEWAL_TYPE } from "./core/bridge-protocol.js";
 import { modelAliasesForStations, prepareStationInput, providerForStation } from "./core/provider-registry.js";
 import { buildStationRequest, resolveStationCollection } from "./core/request-strategy.js";
@@ -27,7 +28,7 @@ import { normalizeSettings, normalizeStation, usagePresetId } from "./shared/sch
 import { getComparisonRevision, getLatestSnapshots, getSnapshots, getStationRechargeOffers, getStations, getValue, putSnapshot, putStations, setValue } from "./shared/db.js";
 import { buildSettingsExport, parseSettingsExport } from "./core/settings-transfer.js";
 import { mergeStationSave } from "./core/station-save.js";
-import { clearStationRenewal, getModelAssistantKey, getStationCredential, getStationRenewal, listStationRenewals, removeStationCredential, setStationCredential, setModelAssistantKey, setStationRenewal } from "./shared/credentials.js";
+import { clearStationRenewal, getModelAssistantKey, getStationCredential, isStationCredentialCurrent, getStationRenewal, listStationAuthStates, listStationRenewals, updateStationAuth, removeStationCredential, setStationCredential, setModelAssistantKey, setStationRenewal } from "./shared/credentials.js";
 import { completeChat, fetchModelCatalog, testModelConnection } from "./core/model-api.js";
 import { ASSIST_BATCH_SIZE, ASSIST_CONCURRENCY, ASSIST_RETRIES, ASSIST_RETRY_DELAY_MS, ASSIST_TIMEOUT_MS, applyAssistResults, assistFailureLabel, assistMaxTokens, buildAssistEntries, buildAssistPool, buildAssistPrompt, cacheKey, collapseAssistEntries, collectUnmatchedModels, llmMatchesFromCache, overrideFromAssist, parseAssistResponse, poolSummaryLabel, selectPendingEntries, spreadAssistResults, summarizeCache, summarizePool } from "./core/llm-matching.js";
 import { MAGPIE_USAGE_WINDOWS, fetchMagpieUsage, mergeGatewayUsage, normalizeMagpieSyncInterval } from "./core/magpie-usage.js";
@@ -130,65 +131,16 @@ async function stationWithCredentials(station) {
   for (const field of ["token", "username", "password"]) if (!auth[field]) auth[field] = credential[field] || "";
   return { ...station, auth };
 }
-// 只放在 HttpOnly cookie 里的登录态：借 DNR 补齐 refresh 接口要的 Origin 与 Cookie，
-// 在 service worker 里换出 access token，省掉每轮刷新都开一个临时标签页。
-const COOKIE_AUTH_RULE_BASE = 9300;
-
-function readPayloadPath(value, path) {
-  return String(path || "").split(".").filter(Boolean).reduce((current, key) => current && typeof current === "object" ? current[key] : undefined, value);
-}
-
-function cookieAuthRuleId(stationId) {
-  let hash = 0;
-  for (const character of String(stationId)) hash = (hash * 31 + character.codePointAt(0)) % 10000;
-  return COOKIE_AUTH_RULE_BASE + hash;
-}
-
-// 换出来的 token 落凭据仓，不再放内存 Map：service worker 被回收后重启一次不再重新换，
-// 少打一次接口，也少一次撞风控的机会。
-async function cookieAuthAccessToken(station, cookieAuth) {
-  const stored = await getStationCredential(station.id);
-  const renewal = await getStationRenewal(station.id);
-  if (stored.token && renewal.status === "ok" && Number(renewal.expiresAt) > Date.now()) return stored.token;
-  const origin = new URL(station.baseUrl).origin;
-  const refreshUrl = new URL(cookieAuth.refreshPath, origin).toString();
-  const cookie = await chrome.cookies.get({ url: refreshUrl, name: cookieAuth.cookieName }).catch(() => null);
-  if (!cookie?.value) throw new Error(cookieAuth.missingMessage);
-  const ruleId = cookieAuthRuleId(station.id);
-  try {
-    await chrome.declarativeNetRequest.updateSessionRules({
-      removeRuleIds: [ruleId],
-      addRules: [{
-        id: ruleId,
-        priority: 1,
-        action: {
-          type: "modifyHeaders",
-          requestHeaders: [
-            { header: "origin", operation: "set", value: origin },
-            { header: "cookie", operation: "set", value: `${cookieAuth.cookieName}=${cookie.value}` }
-          ]
-        },
-        condition: { urlFilter: `||${new URL(origin).hostname}${cookieAuth.refreshPath}`, resourceTypes: ["xmlhttprequest"] }
-      }]
-    });
-    const response = await fetch(refreshUrl, { method: "POST", headers: { Accept: "application/json" } });
-    if (!response.ok) throw new Error(cookieAuth.failureMessage);
-    const payload = await response.json();
-    const token = String(readPayloadPath(payload, cookieAuth.accessTokenPath) || "").trim();
-    if (!token) throw new Error(cookieAuth.failureMessage);
-    const expiresAt = Number(readPayloadPath(payload, cookieAuth.expiresAtPath)) * 1000;
-    const nextExpiresAt = Number.isFinite(expiresAt) && expiresAt > Date.now() ? expiresAt - 60000 : Date.now() + DEFAULT_COOKIE_TTL_MS;
-    await setStationCredential(station.id, { token, username: stored.username, password: stored.password });
-    await setStationRenewal(station.id, { expiresAt: nextExpiresAt, lastRenewedAt: Date.now(), renewFailures: 0, status: "ok" });
-    return token;
-  } finally {
-    chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ruleId] }).catch(() => {});
-  }
+// 采集与 alarm 共用续期执行器和去重，避免两条链并发轮换同一份凭据。
+async function cookieAuthAccessToken(station, cookieAuth, force = false) {
+  const result = await renewStationAuth(station, { kind: "cookie", ...cookieAuth }, { force });
+  if (result.status !== "ok" || !result.token) throw new Error(result.error || cookieAuth.failureMessage || cookieAuth.missingMessage);
+  return result.token;
 }
 
 async function collectWithCookieAuth(station, collection, cookieAuth) {
-  const attempt = async () => {
-    const token = await cookieAuthAccessToken(station, cookieAuth);
+  const attempt = async (force = false) => {
+    const token = await cookieAuthAccessToken(station, cookieAuth, force);
     const authed = { ...station, auth: { ...station.auth, type: "bearer", token } };
     return collectStation(authed, { collection: { ...collection, station: authed } });
   };
@@ -196,56 +148,56 @@ async function collectWithCookieAuth(station, collection, cookieAuth) {
     return await attempt();
   } catch (error) {
     if (String(error?.message || "") === cookieAuth.missingMessage) throw error;
-    await clearStationRenewal(station.id);
-    return attempt();
+    return attempt(true);
   }
 }
 
 async function authStatusForUi(stations) {
-  const [storedRows, alarms] = await Promise.all([
-    listStationRenewals(),
-    chrome.alarms?.getAll ? chrome.alarms.getAll().catch(() => []) : Promise.resolve([])
+  const authStations = stations.filter(station => authCapabilityStatusesForStation(station, providerForStation(station)).length);
+  if (!authStations.length) return [];
+  const ids = authStations.map(station => station.id);
+  const [storedRows, alarms, successes, offers, roster] = await Promise.all([
+    listStationAuthStates(),
+    chrome.alarms?.getAll ? chrome.alarms.getAll().catch(() => []) : Promise.resolve([]),
+    getLatestSnapshots(ids, snapshot => snapshot.status === "success" && !snapshotNeedsRefresh(stations.find(station => station.id === snapshot.stationId), snapshot)),
+    getStationRechargeOffers(ids),
+    readKeepaliveRoster()
   ]);
+  const collectionTimes = new Map(successes.map(snapshot => [snapshot.stationId, snapshot.collectedAt]));
   const stored = new Map((storedRows || []).map(row => [row.stationId, row]));
   const alarmByName = new Map((Array.isArray(alarms) ? alarms : []).map(a => [String(a?.name || ""), a]));
+  for (const [name, stationIds] of Object.entries(roster)) {
+    const alarm = alarmByName.get(name);
+    if (alarm) for (const id of stationIds) alarmByName.set(keepaliveAlarmName(id), alarm);
+  }
   const rows = [];
-  for (const station of stations) {
+  for (const station of authStations) {
     const provider = providerForStation(station);
     const saved = stored.get(station.id) || {};
     const alarm = alarmByName.get(keepaliveAlarmName(station.id));
-    const row = authCapabilityStatusForStation(station, provider, saved, alarm?.scheduledTime);
-    if (row) rows.push(row);
+    rows.push(...authCapabilityStatusesForStation(station, provider, saved, alarm?.scheduledTime).map(row => ({
+      ...row,
+      lastCollectionSuccessAt: row.authScope === "recharge" ? offers[station.id]?.lastSuccess?.checkedAt || null : collectionTimes.get(station.id) || null
+    })));
   }
   // 面板按站名排：仓里的顺序跟着采集写入走，不排会每轮跳。
   return rows.sort((left, right) => left.stationName.localeCompare(right.stationName, "zh-CN"));
 }
-// 长效令牌由用户自己粘：写进仓，expiresAt 置 null（不过期），保活排期会自动跳过这个站。
+// 手动令牌没有已知到期时间；保存只代表凭据存在，不生成认证检查记录。
 async function saveStationToken(stationId, token) {
   const id = String(stationId || "");
   const value = String(token || "").trim();
   if (!id) throw new Error("缺少站点 id");
   if (!value) throw new Error("令牌不能为空");
-  const stored = await getStationCredential(id);
   const station = (await getPreparedStations()).find(row => row.id === id) || null;
-  const renewal = station ? renewalFromProvider(providerForStation(station)) : null;
+  if (!station) throw new Error("站点不存在，先刷新插件列表");
+  const provider = providerForStation(station);
+  const capability = authCapabilitiesForProvider(provider).price;
+  if (!capability.canSetToken) throw new Error("请打开站点登录，连接凭据由页面交回");
+  const renewal = renewalFromProvider(provider);
   const patch = tokenSavePatch(renewal, value);
-  // 三处写入互不覆盖：给探活站填的是 uid，动的是 identity；给长效令牌站填的是会话令牌，动的是 token。
-  await setStationCredential(id, {
-    token: "token" in patch ? patch.token : stored.token,
-    identity: "identity" in patch ? patch.identity : stored.identity,
-    username: stored.username,
-    password: stored.password
-  });
-  if (patch.status) {
-    await setStationRenewal(id, { expiresAt: patch.expiresAt ?? null, refreshToken: "", lastRenewedAt: Date.now(), renewFailures: 0, status: patch.status });
-  } else if (station && renewal) {
-    // 粘令牌就是要当场验一次。仓里旧 token 的 expiresAt 还新鲜时 renewStationAuth 会走缓存
-    // 短路、一个接口都不打，粘错了也不会有任何反馈。先把过期时间和状态清掉，让这次真的去打。
-    await setStationRenewal(id, { expiresAt: null, status: "unknown" });
-    // 状态由结果写仓：粘错了令牌不能靠 UI 直接标成已登录，那样面板说登录正常、采集全 401。
-    // 缺字段的情况（探活站还没有 uid）由 renewStationAuth 自己跳过，不硬探。
-    await renewStationAuth(station, renewal).catch(error => console.warn("[AI比价] 令牌写入后试续期失败", error));
-  }
+  await updateStationAuth(id, { ...patch, status: "unknown", expiresAt: null, lastCheckedAt: null, lastRenewedAt: null, renewFailures: 0 });
+  if (capability.canCheck) await renewStationAuth(station, renewal, { force: true });
   await scheduleAuthKeepalive();
   return dashboard();
 }
@@ -342,19 +294,27 @@ const renewInFlight = new Map();
 
 async function renewStationOnce(entry) {
   const stationId = entry.stationId;
+  let initial;
   try {
-    await renewStationAuth(entry.station, entry.renewal);
-  } catch (error) {
-    // 续期执行器自己会把结果写仓；抛出来说明连写仓都没走到，这里补一次失败计数。
-    console.warn("[AI比价] 续期失败", stationId, error);
-    await setStationRenewal(stationId, applyKeepaliveResult(await getStationRenewal(stationId), false));
-  } finally {
-    // 成不成功都要记一笔：排期靠它区分「没查过（快档）」和「查过但拿不到过期时间（慢档）」。
-    await setStationRenewal(stationId, { lastCheckedAt: Date.now() });
+    initial = await getStationCredential(stationId);
+    const pageAuth = providerForStation(entry.station)?.request?.pageAuth;
+    await syncStationPageAuth(entry.station, pageAuth, { credential: initial });
+    const current = await getStationCredential(stationId);
+    if (!isStationCredentialCurrent(stationId, initial)) return;
+    const result = await renewStationAuth(entry.station, entry.renewal, { credential: current, force: entry.force === true });
+    if (result.skipped === "superseded") return;
+    const renewed = await getStationCredential(stationId);
+    if (isStationCredentialCurrent(stationId, initial)) await syncStationPageAuth(entry.station, pageAuth, { credential: renewed });
+  } catch {
+    // 不输出异常正文：网络库可能把请求凭据拼进错误信息。
+    console.warn("[AI比价] 续期状态保存失败", stationId);
+    if (!initial) return;
+    const current = await getStationCredential(stationId);
+    if (isStationCredentialCurrent(stationId, initial)) await updateStationAuth(stationId, { ...applyKeepaliveResult(current, false), lastCheckedAt: Date.now() }, globalThis.chrome, current);
   }
 }
 
-async function runAuthKeepalive(stationIds) {
+async function runAuthKeepalive(stationIds, { force = false } = {}) {
   if (!stationIds.length) return;
   const entries = await keepaliveEntries();
   const byId = new Map(entries.map(entry => [entry.stationId, entry]));
@@ -370,7 +330,7 @@ async function runAuthKeepalive(stationIds) {
       await running.catch(() => {});
       continue;
     }
-    const task = renewStationOnce(entry);
+    const task = renewStationOnce({ ...entry, force });
     renewInFlight.set(stationId, task);
     try {
       await task;
@@ -801,7 +761,7 @@ async function dashboard() {
     .filter(snapshot => snapshot.status === "error" && stationsById.has(snapshot.stationId))
     .map(snapshot => ({ stationId: snapshot.stationId, stationName: snapshot.stationName || stationsById.get(snapshot.stationId)?.name || snapshot.stationId, category: stationsById.get(snapshot.stationId)?.category || "paid", error: snapshot.error || "采集失败", collectedAt: snapshot.collectedAt }));
   const selectedComparisons = filterComparisonsByMode(comparisonResult.comparisons, savedSettings.comparisonMode);
-  const authStatus = await authStatusForUi(comparisonStations);
+  const authStatus = await authStatusForUi(stations);
   const rechargeOffers = await getStationRechargeOffers(stations.map(station => station.id));
   // 面板打开就是一次「该检查了」的信号：不 await，别拖慢首屏。
   kickDueKeepalive();
@@ -995,8 +955,9 @@ async function saveStations(input, removedIds = [], origin = "") {
     const previous = currentById.get(station.id);
     if (!previous || previous.baseUrl !== station.baseUrl || previous.auth?.type !== submitted.type) await removeStationCredential(station.id);
     const stored = await getStationCredential(station.id);
-    if (submitted.type === "none") await removeStationCredential(station.id);
-    else await setStationCredential(station.id, {
+    // 请求认证为 none 只表示报价匿名可读，插件接回的账号凭据仍用于续期。
+    // 改地址或认证类型时已在上方失效；普通保存、查询前落盘不清空凭据仓。
+    if (submitted.type !== "none") await setStationCredential(station.id, {
       token: submitted.token || stored.token,
       username: submitted.username || stored.username,
       password: submitted.password || stored.password
@@ -1551,6 +1512,7 @@ function pluginRegistryView(registry) {
         updateAvailable: update.updateAvailable,
         builtin: Boolean(descriptor),
         // 界面展开详情用：仓库条目本身没有采集方式这些字段，从内置描述符或声明式规格补齐。
+        authCapabilities: pluginAuthCapabilities(entry.id, spec),
         details: {
           mode,
           category: spec?.category || descriptor?.category || "",
@@ -1572,6 +1534,11 @@ function seededRegistry(registry) {
   if (current.entries.length) return current;
   return normalizeRegistryState({ ...current, entries: PLUGIN_REGISTRY_SNAPSHOT.plugins });
 }
+function pluginAuthCapabilities(id, spec = null) {
+  const provider = sitePluginById(id)?.load?.().sitePlugin || { request: spec?.request || {} };
+  return authCapabilitiesForProvider(provider);
+}
+
 function describePlugin(id, { registry, record, local }) {
   const entry = registry.entries.find(item => item.id === id) || null;
   const descriptor = sitePluginById(id);
@@ -1590,21 +1557,23 @@ function describePlugin(id, { registry, record, local }) {
 
 async function pluginWorkspaceState() {
   await ensureWorkspacePlugins();
-  const [settings, stations] = await Promise.all([getSettings(), getStations()]);
+  const [settings, stations] = await Promise.all([getSettings(), getPreparedStations()]);
   const manifest = chrome.runtime.getManifest?.() || {};
   const registry = normalizeRegistryState(settings.pluginRegistry);
   const activeIds = installedPluginIds(settings);
   const localPlugins = normalizeLocalPlugins(settings.devMode === true ? settings.localPlugins : []).specs;
   const localIds = new Set(localPlugins.map(spec => spec.id));
   const describe = spec => ({ id: spec.id, name: spec.name, version: spec.version, hosts: spec.hosts, mode: spec.mode, description: spec.description });
+  const withCapabilities = plugin => ({ ...plugin, authCapabilities: pluginAuthCapabilities(plugin.id, localPlugins.find(spec => spec.id === plugin.id)) });
   return {
-    catalog: activeCatalogForStations(stations, { bundledVersion: manifest.version || "" }),
+    catalog: activeCatalogForStations(stations, { bundledVersion: manifest.version || "" }).map(withCapabilities),
+    authStatus: await authStatusForUi(stations),
     registry: pluginRegistryView(seededRegistry(settings.pluginRegistry)),
     devMode: settings.devMode === true,
-    localPlugins: localPlugins.map(describe),
+    localPlugins: localPlugins.map(describe).map(withCapabilities),
     repositoryPlugins: [...activeIds]
       .filter(id => !localIds.has(id))
-      .map(id => describePlugin(id, { registry, record: registry.installed[id] })),
+      .map(id => withCapabilities(describePlugin(id, { registry, record: registry.installed[id] }))),
     extension: { id: manifest.id || "", version: manifest.version || "", updateUrl: manifest.update_url || "" },
     // 补丁生效与被拒都要能查到：静默丢弃会让人以为改过了。
     patches: { applied: [...pluginPatchReport.applied], rejected: pluginPatchReport.rejected.map(item => ({ ...item })) }
@@ -1822,8 +1791,8 @@ case "UNINSTALL_PLUGINS": return uninstallPlugins(message.ids);
       if (!id) throw new Error("缺少站点 id");
       const station = (await getPreparedStations()).find(row => row.id === id) || null;
       if (!station) throw new Error("站点不存在，先刷新插件列表");
-      if (!renewalFromProvider(providerForStation(station))) throw new Error("这个站没有可用的续期方式，请打开登录页手动登录一次");
-      await runAuthKeepalive([id]);
+      if (!authCapabilitiesForProvider(providerForStation(station)).price.canCheck) throw new Error("这个站没有后台检查能力，请打开站点或保存令牌");
+      await runAuthKeepalive([id], { force: true });
       return dashboard();
     }
     case "REFRESH_ALL": {
@@ -1909,6 +1878,16 @@ chrome.action?.onClicked?.addListener(() => {
   openDashboardTab().catch(error => console.warn("[AI比价] 打开扩展页面失败", error));
 });
 
+// 登录跳转（含 SPA）和重新打开页面时接回凭据；不为续期创建标签页。
+chrome.tabs.onUpdated.addListener((_tabId, change, tab) => {
+  if ((!change.url && change.status !== "complete") || !tab.url?.startsWith("https://")) return;
+  return (async () => {
+    const stations = await getPreparedStations();
+    const ids = stations.filter(station => new URL(station.baseUrl).origin === new URL(tab.url).origin
+      && renewalFromProvider(providerForStation(station))?.kind === "refresh-token").map(station => station.id);
+    if (ids.length) await runAuthKeepalive(ids);
+  })().catch(() => console.warn("[AI比价] 页面登录态同步失败"));
+});
 
 chrome.runtime.onInstalled.addListener(() => {
   clearLegacyAlarms();

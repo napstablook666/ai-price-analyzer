@@ -12,6 +12,7 @@ import { siteIconMarkup } from "./shared/site-icon.js";
 import { DASHBOARD_HTML_IDS } from "./dom-contract.js";
 import { assertDomContract, makeQuery } from "./core/dom-guard.js";
 import { effectiveMonthlyCost } from "./shared/monthly-cost.js";
+import { authConnectionMarkup, authStatusSummary } from "./shared/auth-view.js";
 
 // 供应商不写死名单：默认全选（null）。用户改过就记进 localStorage 的 JSON，下次打开沿用。
 const PROVIDER_FILTER_STORE = "model-atlas:provider-filter";
@@ -1169,101 +1170,12 @@ function renderRefreshPreflight(preflight = state.refreshPreflight) {
   cancel.disabled = !preflight || state.preflightLoading || state.refreshInProgress;
 }
 
-const AUTH_KIND_LABELS = { cookie: "cookie 换 token", "refresh-token": "refresh 令牌", "session-probe": "会话探活", "manual-token": "长效令牌", page: "页面登录态" };
-
-function formatRelativeTime(value) {
-  if (!Number(value)) return "—";
-  const diff = Date.now() - Number(value);
-  const abs = Math.abs(diff);
-  if (abs < 60_000) return diff >= 0 ? "刚刚" : "1 分钟内";
-  if (abs < 3_600_000) {
-    const n = Math.max(1, Math.floor(abs / 60_000));
-    return diff >= 0 ? `${n} 分钟前` : `${n} 分钟后`;
-  }
-  if (abs < 86_400_000) {
-    const n = Math.max(1, Math.floor(abs / 3_600_000));
-    return diff >= 0 ? `${n} 小时前` : `${n} 小时后`;
-  }
-  const n = Math.max(1, Math.floor(abs / 86_400_000));
-  return diff >= 0 ? `${n} 天前` : `${n} 天后`;
-}
-
-
-// 页面复用和手动令牌都没有后台检查，别把「采集时用一下」说成「检查过」。
-function sessionOnlyLabel(row) {
-  if (row?.sessionReuseReason) return "采集时确认 / 采集时复用";
-  if (row?.capability === "manual-token") return "手动令牌，无后台检查";
-  return "采集时确认";
-}
-
-function formatNextCheckAt(row) {
-  if (Number(row?.nextCheckAt) > 0) return formatRelativeTime(row.nextCheckAt);
-  // 长效令牌站压根不排期；其余站没 alarm 说明保活没排上（插件没声明续期能力或排期被打断）。
-  if (row?.canCheck === false) return row?.capability === "manual-token" ? "无后台检查" : sessionOnlyLabel(row);
-  return "未排期";
-}
-function authStatusLabel(row) {
-  const status = String(row?.status || "unknown");
-  const failures = Number(row?.renewFailures) > 0 ? Math.floor(Number(row.renewFailures)) : 0;
-  const failureSuffix = failures > 0 ? `（已失败 ${failures} 次）` : "";
-  if (status === "ok") return row?.canCheck === false ? sessionOnlyLabel(row) : "已登录";
-  if (status === "needsLogin") return row?.authScope === "recharge" ? `充值采集需要登录${failureSuffix}` : `需要重新登录${failureSuffix}`;
-  if (row?.canCheck === false) return sessionOnlyLabel(row);
-  const hasChecked = Number(row?.lastCheckedAt) > 0;
-  if (!hasChecked) return "从未检查";
-  if (row?.renewalKind === "session-probe" && row?.missingField === "identity") return "缺 uid，先打开该站采集一次";
-  return "状态未知";
-}
-
-// 粘令牌这一步各站要的东西不一样：长效令牌站是会话令牌，New-API 那类探活站要的是面板 uid。
-// 只能靠打开页面续的站不给输入框——粘了也用不上，白让人以为能救。
-function authTokenForm(row) {
-  const kind = String(row?.renewalKind || "");
-  if (row?.canSetToken !== true) return "";
-  const placeholder = kind === "manual-token"
-    ? "粘贴长效令牌"
-    : kind === "session-probe" && row?.missingField === "identity"
-      ? "填 New-Api-User 的 uid"
-      : "粘贴会话令牌";
-  const label = kind === "manual-token" ? "令牌" : "令牌 / uid";
-  return `<details class="auth-token-details"><summary>${escapeHtml(label)}</summary><form class="auth-token-form" data-auth-token-form="${escapeHtml(row.stationId)}"><input type="password" name="token" autocomplete="off" spellcheck="false" placeholder="${escapeHtml(placeholder)}" aria-label="${escapeHtml(row.stationName)} ${escapeHtml(label)}"><button type="submit" class="button button-quiet">保存</button></form></details>`;
-}
-
-// 登录态直接读 service worker 快照里的 authStatus（来自凭据仓），
-// 不再等一轮标签页预检，所以面板在没点刷新时也能显示谁需要重新登录。
 function renderAuthStatus() {
   const rows = Array.isArray(state.data?.authStatus) ? state.data.authStatus : [];
   const panel = $("#auth-status-panel");
   panel.hidden = rows.length === 0;
-  const summary = $("#auth-status-summary");
-  const list = $("#auth-status-results");
-  if (!rows.length) { summary.textContent = ""; list.innerHTML = ""; return; }
-  const needsLogin = rows.filter(row => row.status === "needsLogin" && row.authScope !== "recharge").length;
-  const rechargeNeedsLogin = rows.filter(row => row.status === "needsLogin" && row.authScope === "recharge").length;
-  const unknown = rows.filter(row => row.status === "unknown").length;
-  // 「从未检查」单独一档：这些站不是续期失败，是还没轮到过（浏览器没开够久），
-  // 混进「状态未知」里会让人以为登录态坏了。
-  const neverChecked = rows.filter(row => row.status === "unknown" && !Number(row.lastCheckedAt)).length;
-  const parts = [
-    needsLogin ? `${needsLogin} 个需要重新登录` : "",
-    rechargeNeedsLogin ? `${rechargeNeedsLogin} 个充值方案采集需要登录` : "",
-    neverChecked ? `${neverChecked} 个从未检查` : "",
-    unknown - neverChecked > 0 ? `${unknown - neverChecked} 个状态未知` : ""
-  ].filter(Boolean);
-  summary.textContent = parts.length ? `${rows.length} 个站点：${parts.join("，")}。` : `${rows.length} 个站点登录态正常。`;
-  list.innerHTML = rows.map(row => {
-    const statusClass = ["ok", "needsLogin", "unknown"].includes(row.status) ? row.status : "unknown";
-    const openButton = row.baseUrl ? `<button type="button" class="button button-quiet" data-auth-open="${escapeHtml(row.baseUrl)}">打开站点</button>` : "";
-    // 长效令牌站靠手动粘令牌，没有可续的会话，按钮给了也是骗人。
-    const renewButton = row.canCheck === true
-      ? `<button type="button" class="button button-quiet" data-auth-renew="${escapeHtml(row.stationId)}">立即检查</button>`
-      : "";
-    const tokenForm = authTokenForm(row);
-    const label = authStatusLabel(row);
-    const nextCheck = formatNextCheckAt(row);
-    const scopeLabel = row.authScope === "recharge" ? "充值方案" : "模型价格";
-    return `<li class="auth-status-row auth-${statusClass}"><div class="auth-status-main"><span class="auth-status-site">${escapeHtml(row.stationName)}</span><span class="auth-status-label">${escapeHtml(label)}</span><span class="auth-status-scope">${scopeLabel}</span><span class="auth-status-kind">${escapeHtml(row.capabilityLabel || AUTH_KIND_LABELS[row.renewalKind] || "公开读取")}</span><span class="auth-status-time" title="上次检查">${escapeHtml(formatRelativeTime(row.lastCheckedAt || row.lastRenewedAt))}</span><span class="auth-status-next" title="下次检查">${escapeHtml(nextCheck)}</span></div><div class="auth-status-actions">${renewButton}${openButton}</div>${tokenForm}</li>`;
-  }).join("");
+  $("#auth-status-summary").textContent = authStatusSummary(rows);
+  $("#auth-status-results").innerHTML = rows.map(row => `<li class="auth-status-row auth-${escapeHtml(row.connectionState || "unknown")}" data-auth-station="${escapeHtml(row.stationId)}" data-auth-scope="${escapeHtml(row.authScope)}">${authConnectionMarkup(row)}</li>`).join("");
 }
 
 
@@ -1832,7 +1744,7 @@ $("#auth-status-results").addEventListener("click", async event => {
   renewButton.disabled = true;
   try {
     render(await callService("AUTH_RENEW_NOW", { stationId }));
-    toast("已触发检查");
+    toast("检查结束，连接状态已更新");
   } catch (error) {
     toast(error.message);
   } finally {
@@ -1853,7 +1765,8 @@ $("#auth-status-results").addEventListener("submit", async event => {
   if (input) input.disabled = true;
   try {
     render(await callService("SAVE_STATION_TOKEN", { stationId, token }));
-    toast("已保存并触发检查");
+    if (input) input.value = "";
+    toast("凭据已保存；验证状态见连接信息");
   } catch (error) {
     toast(error.message);
   } finally {

@@ -5,22 +5,18 @@
 //                 POST /api/user/auth/refresh 就是这一类，只认 cookie 不认登录方式。
 //   refresh-token 仓里有 refreshToken，POST 换新 access/refresh token。
 //   session-probe 站点没有换 token 的接口，只能带 cookie 探活，只判存亡不换 token。
-//   manual-token  用户在面板粘贴的长效令牌，expiresAt 记 null，永不过期。
-import { getStationCredential, setStationCredential, setStationRenewal } from "../shared/credentials.js";
+//   manual-token  用户在面板粘贴的长效令牌，expiresAt 记 null，失效后手动更换。
+import { getStationCredential, updateStationAuth } from "../shared/credentials.js";
 import { applyKeepaliveResult, KEEPALIVE_DEFAULTS } from "./auth-keepalive.js";
 export const RENEWAL_KINDS = Object.freeze(["cookie", "refresh-token", "session-probe", "manual-token"]);
 
 // 与 service-worker.js 的 COOKIE_AUTH_RULE_BASE 同道号段，避免与采集中途的规则撞号。
 const COOKIE_AUTH_RULE_BASE = 9300;
-// 响应里没说过期时间时的兜底。cookie 这条路同样不能低于 MIN_TTL_MS：4 分钟比保活的
-// margin（10 分钟）还短，排期会被钳成「每分钟醒一次」。refresh-token 按 30 分钟算。
+// 响应未声明寿命时才使用兜底 TTL，不延长 provider 给出的短寿命。
 export const DEFAULT_COOKIE_TTL_MS = 11 * 60 * 1000;
 const DEFAULT_REFRESH_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_PROBE_TTL_MS = 6 * 60 * 60 * 1000;
 const EXPIRY_MARGIN_MS = 60 * 1000;
-// 存进仓的过期时间下限 = 保活 margin(10min) + minDelay(1min) 再多一点。比这更短的话
-// 「expiresAt - margin」落在 now 附近，散列窗口宽度塌成 1，站点会被排成每分钟续一次。
-const MIN_TTL_MS = 11 * 60 * 1000;
 // 令牌剩余寿命小于保活的 margin 就该真续一次：排期本来就在「到期前 margin」叫醒，
 // 执行器还要求「已经过期才续」的话，那一拍只会拿缓存，接着每分钟再来一次。
 const RENEW_EARLY_MS = KEEPALIVE_DEFAULTS.marginMs;
@@ -93,10 +89,10 @@ export function normalizeRenewal(renewal) {
 }
 
 // 站点给的是秒。expires_at 是绝对时间戳，expires_in 是时长，两者不能混。
-// 仓里统一存毫秒，并留一分钟余量；余量吃掉全部寿命时抬到 MIN_TTL_MS，避免刚写完就判过期。
+// 保存 provider 的真实到期时间；短寿命凭据不可被延长成仍有效。
 function clampExpiry(expiresAt, now, fallbackTtlMs = DEFAULT_COOKIE_TTL_MS) {
   if (!Number.isFinite(expiresAt)) return now + fallbackTtlMs;
-  return Math.max(expiresAt - EXPIRY_MARGIN_MS, now + MIN_TTL_MS);
+  return Math.max(now, expiresAt - Math.min(EXPIRY_MARGIN_MS, Math.max(0, expiresAt - now) / 10));
 }
 
 function expiryFromAbsolute(seconds, now, fallbackTtlMs) {
@@ -139,17 +135,17 @@ async function renewWithCookie(station, config, ctx) {
   const origin = new URL(station.baseUrl).origin;
   const refreshUrl = new URL(config.refreshPath, origin).toString();
   const cookie = await ctx.chromeApi.cookies.get({ url: refreshUrl, name: config.cookieName }).catch(() => null);
-  if (!cookie?.value) return { status: "needsLogin", error: config.missingMessage };
+  if (!cookie?.value) return { status: "needsLogin", definitive: true, error: config.missingMessage };
   return withHeaderRule(ctx.chromeApi, station, origin, refreshUrl, () => [
     { header: "origin", operation: "set", value: origin },
     { header: "cookie", operation: "set", value: `${config.cookieName}=${cookie.value}` }
   ], async () => {
     const response = await ctx.request(refreshUrl, { method: "POST", headers: { Accept: "application/json" } });
     if (isUnauthorized(response)) return { status: "needsLogin", unauthorized: true, error: config.failureMessage };
-    if (!response.ok) return { status: "needsLogin", error: config.failureMessage };
+    if (!response.ok) return { status: "unknown", error: config.failureMessage };
     const payload = await response.json();
     const token = String(readRenewalPath(payload, config.accessTokenPath) || "").trim();
-    if (!token) return { status: "needsLogin", error: config.failureMessage };
+    if (!token) return { status: "needsLogin", definitive: true, error: config.failureMessage };
     return { token, expiresAt: expiryFromAbsolute(readRenewalPath(payload, config.expiresAtPath), ctx.now), status: "ok" };
   });
 }
@@ -170,10 +166,10 @@ async function renewWithRefreshToken(station, config, base, ctx) {
       body: JSON.stringify({ [config.requestTokenKey]: base.refreshToken })
     });
     if (isUnauthorized(response)) return { status: "needsLogin", unauthorized: true, error: config.failureMessage };
-    if (!response.ok) return { status: "needsLogin", error: config.failureMessage };
+    if (!response.ok) return { status: "unknown", error: config.failureMessage };
     const payload = await response.json();
     const token = String(readRenewalPath(payload, config.accessTokenPath) || "").trim();
-    if (!token) return { status: "needsLogin", error: config.failureMessage };
+    if (!token) return { status: "needsLogin", definitive: true, error: config.failureMessage };
     return {
       token,
       refreshToken: String(readRenewalPath(payload, config.refreshTokenPath) || base.refreshToken),
@@ -216,11 +212,11 @@ async function probeSession(station, config, base, ctx) {
   try {
     response = await ctx.request(url, { method: "GET", credentials: "include", headers });
   } catch {
-    return { ...base, status: "needsLogin", error: config.failureMessage };
+    return { status: "unknown", error: config.failureMessage };
   }
   if (response.ok) return { ...base, status: "ok", expiresAt: ctx.now + config.probeTtlMs };
-  if (isUnauthorized(response)) return { ...base, status: "needsLogin", error: config.missingMessage };
-  return { ...base, status: "needsLogin", error: config.failureMessage };
+  if (isUnauthorized(response)) return { ...base, status: "needsLogin", unauthorized: true, error: config.missingMessage };
+  return { status: "unknown", error: config.failureMessage };
 }
 
 // 页面侧续期成功后把新令牌报上来，这里落仓。页面关掉、worker 被回收都不影响。
@@ -271,131 +267,90 @@ export function renewalFromProvider(provider) {
 export async function applyPageRenewal(payload, deps = {}) {
   const data = payload && typeof payload === "object" ? payload : {};
   const stationId = String(data.stationId || "");
-  const accessToken = String(data.accessToken || "").trim();
+  const token = String(data.accessToken || "").trim();
   const identity = String(data.identity || "").trim();
-  const seededRefreshToken = String(data.refreshToken || "").trim();
-  // 三种报法都合法：access 令牌（真续过期了）、identity（New-API 那类站的 uid，
-  // 不参与过期，拿到它就能无头探活）、只报 refresh 令牌（页面第一次把续期凭据交给仓）。
-  if (!stationId || (!accessToken && !identity && !seededRefreshToken)) return null;
+  const refreshToken = String(data.refreshToken || "").trim();
+  if (!stationId || (!token && !identity && !refreshToken)) return null;
   const chromeApi = deps.chrome || globalThis.chrome;
-  const saveCredential = deps.setCredential || setStationCredential;
   const readCredential = deps.getCredential || getStationCredential;
-  const saveRenewal = deps.setRenewal || setStationRenewal;
-  const now = Number(deps.now ? deps.now() : Date.now());
-  // 两条路都先把仓里那一条读出来：只报 identity 时不能把 token 冲成空，
-  // 换到新 token 时也不能把用户名密码冲成空（basic 站靠它们采集）。
-  const stored = deps.credential || (await readCredential(stationId, chromeApi)) || {};
-
-  if (!accessToken) {
-    await saveCredential(stationId, {
-      token: String(stored.token || ""),
-      // 只报 refresh 令牌时别把仓里已有的 uid 冲成空。
-      ...(identity ? { identity } : {}),
-      username: String(stored.username || ""),
-      password: String(stored.password || "")
-    }, chromeApi);
-    // 补齐续期凭据就走，不碰状态：拿到 uid 或 refresh 令牌都不代表这次会话还活着，
-    // 状态留给下一次续期 / 探活去判。
-    if (seededRefreshToken) await saveRenewal(stationId, { refreshToken: seededRefreshToken }, chromeApi);
-    return { stationId, identity };
-  }
-
-  await saveCredential(stationId, {
-    token: accessToken,
-    ...(identity ? { identity } : {}),
-    username: String(stored.username || ""),
-    password: String(stored.password || "")
-  }, chromeApi);
-  const expiresAt = Number(data.expiresAt);
+  const saveAuth = deps.updateAuth || updateStationAuth;
+  const stored = deps.credential || await readCredential(stationId, chromeApi) || {};
+  // 已知的旧页面版本不能撤销仓里已经完成的无头轮换。
+  if (refreshToken && stored.refreshToken && refreshToken === stored.pageRefreshToken && refreshToken !== stored.refreshToken) return null;
+  const changed = (token && token !== stored.token) || (identity && identity !== stored.identity) || (refreshToken && refreshToken !== stored.refreshToken);
   const patch = {
-    expiresAt: Number.isFinite(expiresAt) && expiresAt > 0 ? expiresAt : null,
-    lastRenewedAt: now,
-    renewFailures: 0,
-    status: "ok"
+    ...(token ? { token } : {}),
+    ...(identity ? { identity } : {}),
+    ...(refreshToken ? { refreshToken, pageRefreshToken: refreshToken } : {})
   };
-  // 页面这条路只回 access 令牌；没带 refresh 令牌就别把仓里已有的覆盖成空。
-  const nextRefreshToken = String(data.refreshToken || "").trim();
-  if (nextRefreshToken) patch.refreshToken = nextRefreshToken;
-  await saveRenewal(stationId, patch, chromeApi);
-  return { stationId, expiresAt: Number.isFinite(expiresAt) && expiresAt > 0 ? expiresAt : null };
+  // 页面交回的字段只是凭据来源，不是后台验证。相同字段不反复抹掉验证结果。
+  if (changed) Object.assign(patch, { status: "unknown", lastCheckedAt: null, lastRenewedAt: null, renewFailures: 0 });
+  if (token && (token !== stored.token || Number(data.expiresAt) > 0)) patch.expiresAt = Number(data.expiresAt) > 0 ? Number(data.expiresAt) : null;
+  const saved = await saveAuth(stationId, patch, chromeApi, stored);
+  if (saved === null) return null;
+  return { stationId, ...(token ? { expiresAt: saved?.expiresAt ?? null } : { identity }) };
 }
 
-export async function renewStationAuth(station, renewal, deps = {}) {
-  const clock = deps.now || Date.now;
-  const now = Number(clock());
-  const chromeApi = deps.chrome || globalThis.chrome;
-  const request = deps.fetch || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
-  const readCredential = deps.getCredential || getStationCredential;
-  const saveCredential = deps.setCredential || setStationCredential;
-  const saveRenewal = deps.setRenewal || setStationRenewal;
-  const config = normalizeRenewal(renewal);
-  const stored = deps.credential || (await readCredential(station.id, chromeApi)) || {};
+const renewalTasks = new Map();
 
+export function renewStationAuth(station, renewal, deps = {}) {
+  const key = String(station.id);
+  if (renewalTasks.has(key)) return renewalTasks.get(key);
+  const task = executeRenewal(station, renewal, deps);
+  renewalTasks.set(key, task);
+  void task.finally(() => {
+    if (renewalTasks.get(key) === task) renewalTasks.delete(key);
+  }).catch(() => {});
+  return task;
+}
+
+async function executeRenewal(station, renewal, deps) {
+  const now = Number((deps.now || Date.now)());
+  const chromeApi = deps.chrome || globalThis.chrome;
+  const request = deps.fetch || globalThis.fetch.bind(globalThis);
+  const stored = deps.credential || await (deps.getCredential || getStationCredential)(station.id, chromeApi) || {};
+  const saveAuth = deps.updateAuth || updateStationAuth;
+  const config = normalizeRenewal(renewal);
   const base = {
-    token: String(stored.token || ""),
-    identity: String(stored.identity || ""),
+    token: String(stored.token || ""), identity: String(stored.identity || ""),
     refreshToken: String(stored.refreshToken || ""),
     expiresAt: Number(stored.expiresAt) > 0 ? Number(stored.expiresAt) : null
   };
-  const lastRenewedAt = Number(stored.lastRenewedAt) > 0 ? Number(stored.lastRenewedAt) : null;
-  const renewFailures = Number(stored.renewFailures) > 0 ? Number(stored.renewFailures) : 0;
-
   const persist = async result => {
-    // 失败次数与 status 走保活那套同一份规则：一次失败只记 unknown，
-    // 连续三次才认定要重新登录。各 kind 各写一套的话，一个 5xx 就能把还能用的站
-    // 标成 needsLogin，下一轮采集直接放弃它。
-    const skipped = Boolean(result.skipped);
-    // 401/403 与「仓里没有凭据」是确定的失败，当次就转 needsLogin，不等三次。
-    const definitive = result.unauthorized === true || result.definitive === true || result.error === config.missingMessage;
-    const outcome = result.status === "ok"
+    const failures = Number(stored.renewFailures) || 0;
+    const succeeded = result.status === "ok" && !result.skipped;
+    const definitive = result.unauthorized || result.definitive;
+    const outcome = succeeded
       ? { status: "ok", renewFailures: 0, lastRenewedAt: now }
-      : skipped
-        // 探活因为仓里缺字段而跳过，不算一次失败，否则三天后保活就自己退避了。
-        ? { status: result.status || "unknown", renewFailures, lastRenewedAt }
-        : definitive
-          ? { status: "needsLogin", renewFailures: renewFailures + 1, lastRenewedAt }
-          : applyKeepaliveResult({ renewFailures }, false, now);
-    if (result.token) {
-      await saveCredential(station.id, {
-        token: result.token,
-        identity: String(result.identity ?? base.identity ?? stored.identity ?? ""),
-        username: stored.username || "",
-        password: stored.password || ""
-      }, chromeApi);
-    }
-    await saveRenewal(station.id, {
-      expiresAt: result.expiresAt ?? null,
-      // 这一轮没拿到新令牌不等于仓里那把作废了：cookie / 探活这条路本来就不回 refresh 令牌，
-      // 写成空串会把页面交上来的续期凭据冲掉，之后就只能等页面再来一次。
-      refreshToken: result.refreshToken ?? base.refreshToken,
-      lastRenewedAt: outcome.lastRenewedAt ?? lastRenewedAt,
-      renewFailures: outcome.renewFailures,
-      status: outcome.status
-    }, chromeApi);
-    return result;
+      : result.skipped ? { status: "unknown", renewFailures: failures }
+        : definitive ? { status: "needsLogin", renewFailures: failures + 1 }
+          : applyKeepaliveResult({ renewFailures: failures }, false, now);
+    const patch = {
+      ...outcome, lastCheckedAt: now,
+      // 失败保留原始过期时间和可恢复凭据；不把网络失败当作令牌丢失。
+      ...(succeeded ? {
+        expiresAt: result.expiresAt ?? null,
+        ...(result.token ? { token: result.token } : {}),
+        ...(result.refreshToken ? { refreshToken: result.refreshToken } : {})
+      } : {})
+    };
+    const saved = await saveAuth(station.id, patch, chromeApi, stored);
+    return saved === null ? { status: "unknown", skipped: "superseded" } : { ...result, status: outcome.status };
   };
-
-  if (config.kind === "manual-token") {
-    return persist({ ...base, status: base.token ? "ok" : "needsLogin", definitive: true, expiresAt: null });
+  if (config.kind === "manual-token") return { ...base, status: base.token ? "ok" : "unknown", skipped: "manual" };
+  if (!config.kind) return persist({ status: "needsLogin", definitive: true });
+  // 缓存仅代表已有验证仍在有效期内，不制造一次新验证。
+  if (!deps.force && stored.status === "ok" && stored.lastCheckedAt && stored.lastRenewedAt && base.token && base.expiresAt - now > RENEW_EARLY_MS && config.kind !== "session-probe") {
+    return { ...base, status: "ok", cached: true };
   }
-  if (!config.kind) return persist({ ...base, status: "needsLogin", error: "缺少 renewal 声明" });
-
-  const ctx = { chromeApi, request, now };
-
-  if (config.kind === "session-probe") return persist(await probeSession(station, config, base, ctx));
-
-  // cookie / refresh-token：仓里 token 离到期还早（大于保活 margin）就直接用，不再打一次接口。
-  // 已经进 margin 窗口的要真续：排期就是在这一拍叫醒的。
-  if (base.token && base.expiresAt && base.expiresAt - now > RENEW_EARLY_MS) {
-    return { ...base, status: "ok", expiresAt: base.expiresAt, cached: true };
+  const ctx = { chromeApi, request: (url, options) => request(url, { ...options, signal: AbortSignal.timeout(30000) }), now };
+  let result;
+  try {
+    if (config.kind === "session-probe") result = await probeSession(station, config, base, ctx);
+    else result = await (config.kind === "cookie" ? renewWithCookie(station, config, ctx) : renewWithRefreshToken(station, config, base, ctx));
+  } catch {
+    // 不记录网络库的任意异常正文（可能含凭据、私有响应）；前两次保留未知并退避。
+    result = { status: "unknown" };
   }
-
-  const attempt = () => (config.kind === "cookie"
-    ? renewWithCookie(station, config, ctx)
-    : renewWithRefreshToken(station, config, base, ctx));
-
-  let result = await attempt();
-  // 401 多半是刚过期的边缘态：丢掉仓里旧 token 再来一次，最多一次。
-  if (result.unauthorized) result = await attempt();
-  return persist({ ...base, ...result, status: result.status || (result.token ? "ok" : "needsLogin") });
+  return persist(result);
 }

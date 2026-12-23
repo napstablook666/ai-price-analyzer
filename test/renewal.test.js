@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
+import { syncStationPageAuth } from "../src/core/page-auth-sync.js";
 import {
   RENEWAL_KINDS,
   cookieAuthRuleId,
@@ -14,7 +16,7 @@ import {
   applyPageRenewal
 } from "../src/core/renewal.js";
 import { sitePlugin as fun123SitePlugin } from "../src/site-plugins/providers/fun123.js";
-import { getStationCredential, setStationCredential } from "../src/shared/credentials.js";
+import { getStationCredential, removeStationCredential, setStationCredential, setStationRenewal, updateStationAuth } from "../src/shared/credentials.js";
 
 const NOW = 1800000000000;
 
@@ -73,11 +75,18 @@ function fakeStore() {
   const data = new Map();
   return {
     data,
-    getCredential: async id => ({ token: "", username: "", password: "", ...(data.get(id) || {}) }),
+    getCredential: async id => ({ token: "", identity: "", refreshToken: "", username: "", password: "", ...(data.get(id) || {}) }),
     setCredential: async (id, credential) => { data.set(id, { ...(data.get(id) || {}), ...credential }); },
     setRenewal: async (id, patch) => {
       data.set(id, { ...(data.get(id) || {}), ...patch });
       return data.get(id);
+    },
+    updateAuth: async (id, patch, _chrome, expected = null) => {
+      const existing = { token: "", refreshToken: "", identity: "", ...(data.get(id) || {}) };
+      if (expected && ["token", "refreshToken", "identity"].some(key => existing[key] !== (expected[key] || ""))) return null;
+      const next = { ...existing, ...patch };
+      data.set(id, next);
+      return next;
     }
   };
 }
@@ -127,7 +136,7 @@ test("cookie 续期连续 3 次 5xx 才转 needsLogin", async () => {
   const request = fakeFetch({ [REFRESH_URL]: { status: 500, body: {} } });
   const run = () => renewStationAuth(CLAW, COOKIE_RENEWAL, { chrome: chromeApi, fetch: request, now: () => NOW, ...store });
 
-  assert.equal((await run()).status, "needsLogin");
+  assert.equal((await run()).status, "unknown");
   assert.equal(store.data.get("clawcn").status, "unknown");
   assert.equal(store.data.get("clawcn").renewFailures, 1);
   await run();
@@ -138,7 +147,7 @@ test("cookie 续期连续 3 次 5xx 才转 needsLogin", async () => {
   assert.equal(store.data.get("clawcn").renewFailures, 3);
 });
 
-test("refresh-token 续期带上 origin，401 只重试一次", async () => {
+test("refresh-token 续期带上 origin，401 后保留凭据并等待重新连接", async () => {
   const chromeApi = fakeChrome();
   const store = fakeStore();
   await store.setCredential("kelaode", { token: "", refreshToken: "rt-old" });
@@ -157,7 +166,8 @@ test("refresh-token 续期带上 origin，401 只重试一次", async () => {
   );
 
   assert.equal(result.status, "needsLogin");
-  assert.equal(request.calls.length, 2);
+  assert.equal(request.calls.length, 1);
+  assert.equal(store.data.get("kelaode").refreshToken, "rt-old");
   assert.equal(rules[0].condition.urlFilter, "||kelaode.com/api/v1/auth/refresh");
   assert.ok(rules[0].action.requestHeaders.some(header => header.header === "origin" && header.value === "https://kelaode.com"));
   assert.equal(request.calls[0].options.body, JSON.stringify({ refresh_token: "rt-old" }));
@@ -193,7 +203,7 @@ test("仓里 token 离到期还早就不打接口", async () => {
     fetch: request,
     now: () => NOW,
     ...store,
-    credential: { token: "still-good", expiresAt: NOW + 30 * 60 * 1000 }
+    credential: { token: "cached-access", expiresAt: NOW + 30 * 60 * 1000, status: "ok", lastCheckedAt: NOW - 1000, lastRenewedAt: NOW - 1000 }
   });
 
   assert.equal(result.status, "ok");
@@ -206,6 +216,7 @@ test("已经进续期窗口（离到期不到 margin）就真续，不是拿缓�
   // 排期再算一次还是那个过去的时间点，于是变成每分钟一圈。
   const chromeApi = fakeChrome();
   const store = fakeStore();
+  store.data.set("clawcn", { token: "old-access", expiresAt: NOW + 60000 });
   const request = fakeFetch({ [REFRESH_URL]: { status: 200, body: { data: { access_token: "at-window", access_expires_at: NOW / 1000 + 1800 } } } });
 
   const result = await renewStationAuth(CLAW, COOKIE_RENEWAL, {
@@ -213,11 +224,12 @@ test("已经进续期窗口（离到期不到 margin）就真续，不是拿缓�
     fetch: request,
     now: () => NOW,
     ...store,
-    credential: { token: "still-good", expiresAt: NOW + 60000 }
   });
 
   assert.equal(result.cached, undefined);
   assert.equal(request.calls.length, 1);
+  assert.equal(result.status, "ok");
+  assert.equal(store.data.get("clawcn").token, "at-window");
 });
 
 test("session-probe 只判存亡，ok 时按探活 TTL 记过期", async () => {
@@ -254,7 +266,7 @@ test("session-probe 撞 401 判 needsLogin，不清掉已有 token", async () =>
   assert.equal(store.data.get("cun").renewFailures, 1);
 });
 
-test("manual-token 不联网，永不过期；没有令牌就判 needsLogin", async () => {
+test("manual-token 不联网、未声明到期；没有令牌时保持未知", async () => {
   const chromeApi = fakeChrome();
   const store = fakeStore();
   const request = fakeFetch({ "*": { status: 500, body: {} } });
@@ -266,7 +278,8 @@ test("manual-token 不联网，永不过期；没有令牌就判 needsLogin", as
 
   assert.equal(withToken.status, "ok");
   assert.equal(withToken.expiresAt, null);
-  assert.equal(without.status, "needsLogin");
+  assert.equal(without.status, "unknown");
+  assert.equal(store.data.size, 0, "手动令牌不伪造认证检查记录");
   assert.equal(request.calls.length, 0);
 });
 
@@ -391,7 +404,7 @@ test("readRenewalPath 按点号取值，断链返回 undefined", () => {
   assert.equal(readRenewalPath({}, ""), undefined);
 });
 
-test("页面回报的续期结果落仓：token 与过期时间一起写，失败计数清零", async () => {
+test("页面交回新凭据原子落仓，先标待验证而非已登录", async () => {
   const store = fakeStore();
   store.data.set("cun", { token: "old", renewFailures: 3, status: "needsLogin" });
 
@@ -406,8 +419,9 @@ test("页面回报的续期结果落仓：token 与过期时间一起写，失�
   assert.equal(saved.expiresAt, 1800000600000);
   assert.equal(saved.refreshToken, "rt-9");
   assert.equal(saved.renewFailures, 0);
-  assert.equal(saved.status, "ok");
-  assert.equal(saved.lastRenewedAt, NOW);
+  assert.equal(saved.status, "unknown");
+  assert.equal(saved.lastCheckedAt, null);
+  assert.equal(saved.lastRenewedAt, null);
 });
 
 test("页面回报缺 stationId 或令牌一律不落仓，避免污染别的站", async () => {
@@ -421,7 +435,7 @@ test("页面回报缺 stationId 或令牌一律不落仓，避免污染别的站
   assert.equal(store.data.get("cun").token, "keep");
 });
 
-test("页面只报 refresh 令牌时补进仓，不动状态也不冲掉已有身份", async () => {
+test("页面交回新的 refresh 令牌会重置验证，但保留已有身份与 access 到期时间", async () => {
   const store = fakeStore();
   store.data.set("hepingan", { token: "at-keep", identity: "42", status: "unknown", expiresAt: 1800000600000, lastRenewedAt: NOW - 1000 });
 
@@ -430,10 +444,10 @@ test("页面只报 refresh 令牌时补进仓，不动状态也不冲掉已有�
   assert.deepEqual(result, { stationId: "hepingan", identity: "" });
   const saved = store.data.get("hepingan");
   assert.equal(saved.refreshToken, "rt-seed");
-  // 读到令牌不等于会话还活着：状态、过期时间、上一次续期时间都不许改。
+  // 新凭据必须重验；access 的到期时间与身份独立保留。
   assert.equal(saved.status, "unknown");
   assert.equal(saved.expiresAt, 1800000600000);
-  assert.equal(saved.lastRenewedAt, NOW - 1000);
+  assert.equal(saved.lastRenewedAt, null);
   assert.equal(saved.identity, "42");
   assert.equal(saved.token, "at-keep");
 });
@@ -441,7 +455,7 @@ test("页面回报没有过期时间就存 null，不做瞎猜", async () => {
   const store = fakeStore();
   await applyPageRenewal({ stationId: "yuki", accessToken: "t", expiresAt: "not-a-number" }, { now: () => NOW, ...store });
   assert.equal(store.data.get("yuki").expiresAt, null);
-  assert.equal(store.data.get("yuki").status, "ok");
+  assert.equal(store.data.get("yuki").status, "unknown");
 });
 
 
@@ -506,9 +520,8 @@ test("假站只靠插件目录里的声明就能续期，token 落仓且全程�
   assert.equal(result.status, "ok");
   assert.equal(result.token, "fixture-at");
   assert.equal(store.data.get("fake-login").token, "fixture-at");
-  // 站点报 1800000600（秒），落仓按毫秒并减一分钟余量得 1800000540；但那比保活余量还短，
-  // 会被抬到 11 分钟下限，否则「过期时间 - margin」落在过去，站点每分钟续一次。
-  assert.equal(store.data.get("fake-login").expiresAt, 1800000660000);
+  // 站点给出的 10 分钟寿命只减一分钟余量，不抬高成更晚的过期时间。
+  assert.equal(store.data.get("fake-login").expiresAt, 1800000540000);
   assert.equal(chromeApi.rules.size, 0, "临时 header 规则必须清掉");
   assert.equal(chromeApi.tabCreates(), 0);
 });
@@ -605,7 +618,7 @@ test("响应里没有过期字段时按 30 分钟兜底，不会塌成 4 分钟"
   assert.ok(expiresAt - NOW > 11 * 60 * 1000, "兜底 TTL 不能塌进分钟级回环");
 });
 
-test("站点给的寿命短于保活余量时抬到 11 分钟，不落进分钟级回环", async () => {
+test("30 秒短寿命只减 10% 余量，不伪造 11 分钟有效期", async () => {
   const renewal = renewalFromProvider(PAGE_REFRESH_PLUGIN);
   const chromeApi = fakeChrome();
   const store = fakeStore();
@@ -615,7 +628,7 @@ test("站点给的寿命短于保活余量时抬到 11 分钟，不落进分钟�
   const result = await renewStationAuth(PAGE_STATION, renewal, { chrome: chromeApi, fetch: request, now: () => NOW, ...store });
 
   assert.equal(result.status, "ok");
-  assert.equal(store.data.get("hepingan").expiresAt, NOW + 11 * 60 * 1000);
+  assert.equal(store.data.get("hepingan").expiresAt, NOW + 27 * 1000);
 });
 
 test("仓里有 refreshToken 就全程不开标签页，轮换后的令牌落仓给下一次用", async () => {
@@ -660,7 +673,7 @@ test("仓里没有 refreshToken 时按跳过处理，不把站标成需要登录
   // 没凭据续期不等于登录过期：状态退回未知、失败计数不动、上次续期时间不写。
   assert.equal(saved.status, "unknown");
   assert.equal(saved.renewFailures, 0);
-  assert.equal(saved.lastRenewedAt, null);
+  assert.equal(saved.lastRenewedAt ?? null, null);
 });
 
 test("粘令牌存哪一格按站型决定，非手动令牌站不当场标成已登录", () => {
@@ -680,4 +693,163 @@ test("粘令牌存哪一格按站型决定，非手动令牌站不当场标成�
 
   // 探活头同时引用两个字段的站退回写 token，别猜。
   assert.deepEqual(tokenSavePatch({ kind: "session-probe", probeHeaders: { A: "{{identity}}", B: "{{token}}" } }, "v"), { token: "v" });
+});
+
+function pageStorage(values = {}) {
+  const data = new Map(Object.entries(values));
+  return { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, String(value)) };
+}
+
+function pageAuthChrome(localValues = {}, sessionValues = {}) {
+  const chromeApi = fakeStorageChrome();
+  chromeApi.declarativeNetRequest = fakeChrome().declarativeNetRequest;
+  const local = pageStorage(localValues);
+  const session = pageStorage(sessionValues);
+  let open = true;
+  chromeApi.tabs.query = async () => open ? [{ id: 7, url: "https://fun123.ai/usage", active: true }] : [];
+  chromeApi.scripting = { executeScript: async ({ func, args, world }) => {
+    assert.equal(world, "ISOLATED");
+    return [{ result: structuredClone(runInNewContext(`(${func.toString()})(...args)`, { localStorage: local, sessionStorage: session, args })) }];
+  } };
+  return { chromeApi, local, session, close: () => { open = false; }, reopen: () => { open = true; } };
+}
+
+const FUN_STATION = { id: "fun123", baseUrl: "https://fun123.ai" };
+const FUN_PAGE_AUTH = fun123SitePlugin.request.pageAuth;
+const FUN_RENEWAL = renewalFromProvider(fun123SitePlugin);
+
+for (const seeded of [false, true]) {
+  test(`首次 cookie 续期${seeded ? "有空记录" : "无记录"}，删除后成功响应不重建凭据`, async () => {
+    const chromeApi = fakeStorageChrome();
+    Object.assign(chromeApi, fakeChrome());
+    if (seeded) await setStationRenewal(CLAW.id, { status: "unknown" }, chromeApi);
+    let finish;
+    const started = Promise.withResolvers();
+    const pending = renewStationAuth(CLAW, COOKIE_RENEWAL, {
+      chrome: chromeApi, now: () => NOW,
+      fetch: async () => { started.resolve(); return new Promise(resolve => { finish = resolve; }); }
+    });
+    await started.promise;
+    await removeStationCredential(CLAW.id, chromeApi);
+    finish({ ok: true, status: 200, json: async () => ({ data: { access_token: "late-cookie-access", access_expires_at: NOW / 1000 + 3600 } }) });
+    assert.deepEqual(await pending, { status: "unknown", skipped: "superseded" });
+    assert.equal((await getStationCredential(CLAW.id, chromeApi)).token, "");
+    const legitimate = await renewStationAuth(CLAW, COOKIE_RENEWAL, {
+      chrome: chromeApi, now: () => NOW,
+      fetch: fakeFetch({ "*": { status: 200, body: { data: { access_token: "first-valid-access", access_expires_at: NOW / 1000 + 3600 } } } })
+    });
+    assert.equal(legitimate.status, "ok");
+    assert.equal((await getStationCredential(CLAW.id, chromeApi)).token, "first-valid-access");
+  });
+}
+
+test("删除时正在读取旧页面，不把页面凭据接回已删除站点", async () => {
+  const page = pageAuthChrome({ auth_token: "page-at", refresh_token: "page-rt" });
+  const execute = page.chromeApi.scripting.executeScript;
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  page.chromeApi.scripting.executeScript = async options => {
+    const result = await execute(options);
+    started.resolve();
+    await resume.promise;
+    return result;
+  };
+  const pending = syncStationPageAuth(FUN_STATION, FUN_PAGE_AUTH, { chrome: page.chromeApi });
+  await started.promise;
+  await removeStationCredential(FUN_STATION.id, page.chromeApi);
+  resume.resolve();
+  assert.equal(await pending, false);
+  assert.equal((await getStationCredential(FUN_STATION.id, page.chromeApi)).refreshToken, "");
+});
+test("登录页面自动交回完整凭据但不冒充验证；后台轮换后成对同步回网页", async () => {
+  const page = pageAuthChrome({ auth_token: "page-at", refresh_token: "page-rt", token_expires_at: String(NOW + 86400000) });
+  const deps = { chrome: page.chromeApi, now: () => NOW };
+  assert.equal(await syncStationPageAuth(FUN_STATION, FUN_PAGE_AUTH, deps), true);
+  const seeded = await getStationCredential("fun123", page.chromeApi);
+  assert.equal(seeded.token, "page-at");
+  assert.equal(seeded.refreshToken, "page-rt");
+  assert.equal(seeded.pageRefreshToken, "page-rt");
+  assert.equal(seeded.status, "unknown");
+  assert.equal(seeded.lastCheckedAt, null);
+  assert.equal(seeded.expiresAt, NOW + 86400000);
+  const request = fakeFetch({ "*": { status: 200, body: { data: { access_token: "next-at", refresh_token: "next-rt", expires_in: 86400 } } } });
+  assert.equal((await renewStationAuth(FUN_STATION, FUN_RENEWAL, { ...deps, fetch: request })).status, "ok");
+  assert.equal(await syncStationPageAuth(FUN_STATION, FUN_PAGE_AUTH, deps), true);
+  const renewed = await getStationCredential("fun123", page.chromeApi);
+  assert.equal(page.local.getItem("auth_token"), renewed.token);
+  assert.equal(page.local.getItem("refresh_token"), renewed.refreshToken);
+  assert.equal(Number(page.local.getItem("token_expires_at")), renewed.expiresAt);
+  assert.equal(renewed.pageRefreshToken, "next-rt");
+  assert.equal(renewed.status, "ok");
+  assert.equal(renewed.lastRenewedAt, NOW);
+  assert.equal(await syncStationPageAuth(FUN_STATION, FUN_PAGE_AUTH, deps), false, "相同页面凭据不抹掉验证结果");
+});
+
+test("关页后可连续无头轮换；旧页面重新打开及迟到消息都不覆盖新 refresh token", async () => {
+  const page = pageAuthChrome({ auth_token: "at-0", refresh_token: "rt-0" });
+  const deps = { chrome: page.chromeApi, now: () => NOW };
+  await syncStationPageAuth(FUN_STATION, FUN_PAGE_AUTH, deps);
+  page.close();
+  assert.equal(await syncStationPageAuth(FUN_STATION, FUN_PAGE_AUTH, deps), false);
+  const request = fakeFetch({ "*": n => ({ status: 200, body: { data: { access_token: `at-${n}`, refresh_token: `rt-${n}`, expires_in: 3600 } } }) });
+  await renewStationAuth(FUN_STATION, FUN_RENEWAL, { ...deps, fetch: request, force: true });
+  await renewStationAuth(FUN_STATION, FUN_RENEWAL, { ...deps, fetch: request, force: true });
+  assert.equal(JSON.parse(request.calls[1].options.body).refresh_token, "rt-1");
+  assert.equal(await applyPageRenewal({ stationId: "fun123", accessToken: "at-0", refreshToken: "rt-0" }, deps), null);
+  assert.equal((await getStationCredential("fun123", page.chromeApi)).refreshToken, "rt-2");
+  page.reopen();
+  assert.equal(await syncStationPageAuth(FUN_STATION, FUN_PAGE_AUTH, deps), true);
+  assert.equal(page.local.getItem("auth_token"), "at-2");
+  assert.equal(page.local.getItem("refresh_token"), "rt-2");
+  assert.equal((await getStationCredential("fun123", page.chromeApi)).status, "ok");
+});
+
+test("新登录替换旧账号凭据并重新验证；标签页关闭或注入失败不创建页面", async () => {
+  const page = pageAuthChrome({ auth_token: "at-0", refresh_token: "rt-0" });
+  const deps = { chrome: page.chromeApi };
+  await syncStationPageAuth(FUN_STATION, FUN_PAGE_AUTH, deps);
+  await updateStationAuth("fun123", { token: "at-1", refreshToken: "rt-1", status: "ok", lastRenewedAt: NOW }, page.chromeApi);
+  page.local.setItem("auth_token", "account-b-at");
+  page.local.setItem("refresh_token", "account-b-rt");
+  await syncStationPageAuth(FUN_STATION, FUN_PAGE_AUTH, deps);
+  const saved = await getStationCredential("fun123", page.chromeApi);
+  assert.equal(saved.token, "account-b-at");
+  assert.equal(saved.refreshToken, "account-b-rt");
+  assert.equal(saved.status, "unknown");
+  assert.equal(saved.lastRenewedAt, null);
+  page.chromeApi.scripting.executeScript = async () => { throw new Error("tab closed"); };
+  assert.equal(await syncStationPageAuth(FUN_STATION, FUN_PAGE_AUTH, deps), false);
+  assert.equal((await getStationCredential("fun123", page.chromeApi)).refreshToken, "account-b-rt");
+  assert.equal(await syncStationPageAuth(FUN_STATION, null, deps), false);
+});
+
+test("按声明读取 sessionStorage JSON 路径，写回保留其他账号字段", async () => {
+  const page = pageAuthChrome({}, { user: JSON.stringify({ session: { access: "a-0", refresh: "r-0" }, theme: "dark" }) });
+  const config = { source: "localStorage", storageKey: "user", storagePaths: ["session.access"], refresh: { refreshTokenPath: "session.refresh" } };
+  const deps = { chrome: page.chromeApi };
+  await syncStationPageAuth(FUN_STATION, config, deps);
+  await updateStationAuth("fun123", { token: "a-1", refreshToken: "r-1" }, page.chromeApi);
+  await syncStationPageAuth(FUN_STATION, config, deps);
+  assert.deepEqual(JSON.parse(page.session.getItem("user")), { session: { access: "a-1", refresh: "r-1" }, theme: "dark" });
+  assert.equal(page.local.getItem("user"), null);
+});
+
+test("读取和写回之间发生重新登录时，不覆盖网页的新会话", async () => {
+  const page = pageAuthChrome({ auth_token: "a-0", refresh_token: "r-0" });
+  const deps = { chrome: page.chromeApi };
+  await syncStationPageAuth(FUN_STATION, FUN_PAGE_AUTH, deps);
+  await updateStationAuth("fun123", { token: "a-1", refreshToken: "r-1" }, page.chromeApi);
+  const execute = page.chromeApi.scripting.executeScript;
+  let injections = 0;
+  page.chromeApi.scripting.executeScript = async options => {
+    const result = await execute(options);
+    if (++injections === 1) {
+      page.local.setItem("auth_token", "new-login-at");
+      page.local.setItem("refresh_token", "new-login-rt");
+    }
+    return result;
+  };
+  assert.equal(await syncStationPageAuth(FUN_STATION, FUN_PAGE_AUTH, deps), false);
+  assert.equal(page.local.getItem("refresh_token"), "new-login-rt");
+  assert.equal((await getStationCredential("fun123", page.chromeApi)).refreshToken, "r-1");
 });

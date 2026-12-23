@@ -75,7 +75,8 @@ export function planKeepalive(entries, now = Date.now(), options = {}) {
     let when;
     if (attempt > 0) {
       // 失败退避：15min 起翻倍，封顶 6h，别把打不通的站打成高频重试。
-      when = currentTime + Math.min(config.maxBackoffMs, config.backoffBaseMs * 2 ** (attempt - 1));
+      const lastAttempt = Number(entry?.lastCheckedAt) || currentTime;
+      when = lastAttempt + Math.min(config.maxBackoffMs, config.backoffBaseMs * 2 ** (attempt - 1));
     } else {
       const expiresAt = Number(entry?.expiresAt);
       const hasExpiry = Number.isFinite(expiresAt) && expiresAt > 0;
@@ -83,20 +84,24 @@ export function planKeepalive(entries, now = Date.now(), options = {}) {
       // 页面续期只写 lastRenewedAt、老仓也可能只有它：两个都算「上次动手时间」。
       const lastCheckedAt = Number(entry?.lastCheckedAt || entry?.lastRenewedAt);
       const stale = !(lastCheckedAt > 0) || currentTime - lastCheckedAt >= config.slowPathMs;
+      // 短寿命也按真实到期点调度，不能靠抬高 expiresAt 来避开回环。
+      const checkIntervalMs = hasExpiry && lastCheckedAt > 0 && expiresAt > lastCheckedAt
+        ? Math.min(config.checkWindowMs, Math.max(config.minDelayMs, (expiresAt - lastCheckedAt) * 0.8))
+        : config.checkWindowMs;
       if (!hasExpiry) {
         // 探不出过期时间的（session-probe）不能按整天散列：排到 maxDelayMs 的那一拍浏览器
         // 很少连开 23 小时，永远轮不到。没查过或很久没查的先尽快探一遍，探过就退到慢档，
         // 免得把站锤成高频。
         when = stale
           ? currentTime + config.minDelayMs + (stagger % config.expiredStaggerMs)
-          : currentTime + config.slowPathMs + (stagger % Math.max(1, config.maxDelayMs - config.slowPathMs));
+          : lastCheckedAt + config.slowPathMs;
       } else if (expiresAt - config.marginMs <= currentTime) {
         // 已经进续期窗口或已经过期：这一拍就该动手，要么续，要么探一次确认。
         // 刚查过的隔一个去重窗口再醒（checkWindowMs），否则「令牌还没到期、续了也是缓存」
         // 会退化成每分钟一圈；很久没查的直接按过期档尽快动手。
         when = stale
           ? currentTime + config.minDelayMs + (stagger % config.expiredStaggerMs)
-          : currentTime + Math.max(config.minDelayMs, config.checkWindowMs);
+          : Math.max(currentTime + config.minDelayMs, lastCheckedAt + Math.max(config.minDelayMs, checkIntervalMs));
       } else {
         // 醒的时间点必须落在「到期前 margin」之后：把散列减在 margin 前面时，令牌一短
         // 就算出已经过去的时间点，目标一过期就被钳成 now+1min，变成每分钟一圈。
@@ -106,7 +111,7 @@ export function planKeepalive(entries, now = Date.now(), options = {}) {
       }
       // 刚查过的站不早于一个去重窗口再醒：短寿命令牌（margin 几乎等于整条命）否则
       // 会算出「刚续完就到点」，一圈接一圈。这一条对三种分支都成立，退避分支不受影响。
-      if (lastCheckedAt > 0) when = Math.max(when, lastCheckedAt + config.checkWindowMs);
+      if (lastCheckedAt > 0) when = Math.max(when, lastCheckedAt + checkIntervalMs);
     }
     when = Math.min(Math.max(when, currentTime + config.minDelayMs), currentTime + config.maxDelayMs);
     plans.push({ stationId, when, delayMs: when - currentTime, attempt });

@@ -93,7 +93,7 @@ test("没检查过的无过期时间站尽快探一次，检查过才退到慢�
 
   // 探过还是拿不到过期时间：退到慢档，不能每 15 分钟锤一遍。
   const checked = planKeepalive([{ stationId: "yuki", expiresAt: null, lastCheckedAt: NOW - 60 * 1000 }], NOW)[0];
-  assert.ok(checked.when >= NOW + KEEPALIVE_DEFAULTS.slowPathMs, "刚检查过的站不该再来一次");
+  assert.equal(checked.when, NOW - 60 * 1000 + KEEPALIVE_DEFAULTS.slowPathMs, "按检查时间固定慢档，重算排期不推迟");
   assert.ok(checked.when <= NOW + KEEPALIVE_DEFAULTS.maxDelayMs, "慢档也不能超出一天");
 
   // 老仓没有 lastCheckedAt，退回 lastRenewedAt。
@@ -108,12 +108,12 @@ test("没检查过的无过期时间站尽快探一次，检查过才退到慢�
 test("料到期的站也按上次检查时间分档，不出现每分钟一次的回环", () => {
   // 4 分钟 TTL 之类拿不到过期时间的站，若每轮都进快档，1min 就会被反复叫醒。
   const justChecked = planKeepalive([{ stationId: "hepingan", expiresAt: null, lastCheckedAt: NOW - 1000 }], NOW)[0];
-  assert.ok(justChecked.delayMs >= KEEPALIVE_DEFAULTS.slowPathMs, `续期回环：${Math.round(justChecked.delayMs / 60000)} 分钟`);
+  assert.equal(justChecked.when, NOW - 1000 + KEEPALIVE_DEFAULTS.slowPathMs);
 
   // 已经过期、但刚查过的站：令牌是死的，不能推到 6 小时后的慢档，也不能一分钟后再醒。
   const expiredButJustChecked = planKeepalive([{ stationId: "hepingan", expiresAt: NOW - HOUR, lastCheckedAt: NOW - 1000 }], NOW)[0];
   assert.ok(
-    expiredButJustChecked.delayMs >= KEEPALIVE_DEFAULTS.checkWindowMs,
+    expiredButJustChecked.when === NOW - 1000 + KEEPALIVE_DEFAULTS.checkWindowMs,
     `过期站回环：${Math.round(expiredButJustChecked.delayMs / 60000)} 分钟`
   );
   assert.ok(

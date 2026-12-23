@@ -13,8 +13,9 @@ import { canSelfUpdate, fetchUpdateManifest } from "./core/self-update.js";
 import { applyUpdate, isExtensionDirectory, restoreBackup } from "./core/self-update-apply.js";
 import { OPTIONS_HTML_IDS } from "./dom-contract.js";
 import { assertDomContract, makeQuery } from "./core/dom-guard.js";
+import { authConnectionMarkup, authStatusLabel } from "./shared/auth-view.js";
 
-const state = { stations: [], sitePlugins: [], settings: null, references: {}, rechargeOffers: {}, pluginWorkspace: null, stationSourceTabIds: new Map(), configStationId: null, pendingStation: null, previewRequestId: 0, registryFilter: "all", registryPage: 0, registryPageSize: 20, registrySelected: new Set(), registryAnchorId: "", expandedRegistryId: "", installedOrder: [], installedSelectable: new Set(), installedSelected: new Set(), installedAnchorId: "", registryOrder: [], expandedInstalledId: "", assistantFilter: "all", assistantPage: 0, assistantPageSize: 20, update: null };
+const state = { authStatus: [], stations: [], sitePlugins: [], settings: null, references: {}, rechargeOffers: {}, pluginWorkspace: null, stationSourceTabIds: new Map(), configStationId: null, pendingStation: null, previewRequestId: 0, registryFilter: "all", registryPage: 0, registryPageSize: 20, registrySelected: new Set(), registryAnchorId: "", expandedRegistryId: "", installedOrder: [], installedSelectable: new Set(), installedSelected: new Set(), installedAnchorId: "", registryOrder: [], expandedInstalledId: "", assistantFilter: "all", assistantPage: 0, assistantPageSize: 20, update: null };
 // 页面一打开就核契约：缺的节点一次列全，不再等到切到某个视图才在别处炸。
 assertDomContract("options.html", OPTIONS_HTML_IDS);
 const $ = makeQuery("options.html", OPTIONS_HTML_IDS);
@@ -169,13 +170,41 @@ function pluginDetailBlocks({ description, rows, note = "" }) {
   </div>`;
 }
 
+function pluginNeedsConnection(plugin) {
+  return Object.values(plugin.authCapabilities || {}).some(capability => capability && capability.kind !== "public");
+}
+
+function pluginAuthBadges(plugin) {
+  const capabilities = plugin.authCapabilities;
+  const price = capabilities?.price;
+  const labels = [plugin.kind === "recharge" ? "充值方案采集" : "模型价格采集"];
+  if (!price) labels.push("登录需求待确认");
+  else if (price.kind === "public") labels.push(capabilities.recharge && capabilities.recharge.kind !== "public" ? "价格公开 · 充值需连接" : "无需登录");
+  else labels.push(price.label);
+  return labels.map(label => `<span class="station-badge">${escapeHtml(label)}</span>`).join("");
+}
+
+function pluginAuthDetails(plugin) {
+  return Object.entries(plugin.authCapabilities || {}).filter(([, capability]) => capability).map(([scope, capability]) => {
+    const purpose = scope === "recharge" ? "充值方案" : "模型价格";
+    const note = capability.kind === "public" ? "公开读取，无需登录" : capability.reason || `${capability.label}；安装后在站点旁连接账号`;
+    return escapeHtml(`${purpose}：${note}${capability.evidenceNote ? `。${capability.evidenceNote}` : ""}`);
+  }).join("<br>");
+}
+
+function stationAuthConnections(station) {
+  const rows = state.authStatus.filter(row => row.stationId === station.id);
+  if (!rows.length) return `<p class="station-auth-public">公开读取，无需连接账号</p>`;
+  return rows.map(row => `<details class="station-auth auth-${escapeHtml(row.connectionState || "unknown")}" data-auth-station="${escapeHtml(row.stationId)}" data-auth-scope="${escapeHtml(row.authScope)}"><summary><span>${row.authScope === "recharge" ? "充值方案连接" : "账号连接"}</span><span class="auth-status-label">${escapeHtml(authStatusLabel(row))}</span></summary><div class="station-auth-body">${authConnectionMarkup(row)}</div></details>`).join("");
+}
+
 // 一行放完：图标、名称、徽标、域名、站点数、操作，介绍收进展开区。
 function pluginRow(plugin, actions = "", { stations, selectable = false } = {}) {
   const checked = selectable && state.installedSelected.has(String(plugin.id));
   const source = pluginSourceKey(plugin);
   const count = Number(plugin.stationCount) || 0;
   const expanded = state.expandedInstalledId === String(plugin.id);
-  const badges = [pluginSourceBadge(plugin), plugin.addable ? "" : `<span class="station-badge">按地址添加</span>`].join("");
+  const badges = [pluginSourceBadge(plugin), `<span class="station-badge">已安装</span>`, pluginAuthBadges(plugin), plugin.addable ? "" : `<span class="station-badge">按地址添加</span>`].join("");
   const meta = [plugin.version ? `v${escapeHtml(plugin.version)}` : "", count ? `${count} 个站点` : "未添加站点"].filter(Boolean).join(" · ");
   const hosts = (plugin.hosts?.length ? plugin.hosts : [plugin.host]).filter(Boolean);
   return `<section class="plugin-entry${expanded ? " is-expanded" : ""}">
@@ -197,11 +226,11 @@ function pluginRow(plugin, actions = "", { stations, selectable = false } = {}) 
         ["插件 id", plugin.id],
         ["添加方式", plugin.addable ? "装好即加入工作区" : "按站点地址添加"],
         ["采集方式", PLUGIN_MODE_LABELS[plugin.mode] || ""],
-        ["认证", plugin.authLabel || ""],
         ["分类", PLUGIN_CATEGORY_LABELS[plugin.category] || plugin.category || ""],
         ["页面路径", (plugin.paths || []).join(" / ")],
         ["站点数", count ? `${count} 个` : "未添加站点"]
-      ]
+      ],
+      note: pluginAuthDetails(plugin)
     }) : ""}
     ${stations === false ? "" : pluginStations(plugin, Array.isArray(stations) ? stations : null)}
   </section>`;
@@ -210,6 +239,7 @@ function pluginRow(plugin, actions = "", { stations, selectable = false } = {}) 
 function pluginInstalledActions(plugin) {
   const parts = [];
   const count = Number(plugin.stationCount) || 0;
+  if (count && pluginNeedsConnection(plugin)) parts.push(`<button class="button button-quiet button-small" data-plugin-connect="${escapeHtml(plugin.id)}" type="button">连接账号</button>`);
   if (plugin.addable && !plugin.added) parts.push(`<button class="button button-quiet button-small" data-plugin-add="${escapeHtml(plugin.id)}" type="button">添加站点</button>`);
   // addable:false 的插件装好不会自己长出站点（吉吉、SoleAPI 这类要在地址里带 token），给个入口直接把添加站点打开。
   if (plugin.addable === false && !count && plugin.host) parts.push(`<button class="button button-quiet button-small" data-plugin-address="${escapeHtml(plugin.id)}" data-plugin-host="${escapeHtml(plugin.host)}" type="button" title="按站点地址添加">按地址添加</button>`);
@@ -285,7 +315,7 @@ function renderPluginInstalled() {
   if (!plugins.length && !allOrphans.length) {
     state.installedOrder = [];
     state.installedSelectable = new Set();
-    list.innerHTML = `<p class="plugin-empty">还没有可用插件。到「插件仓库」装一个，或点右上「添加站点」。</p>`;
+    list.innerHTML = `<p class="plugin-empty">还没有可用插件。到「发现插件」装一个，或点右上「添加站点」。</p>`;
     updateInstalledSelection();
     return;
   }
@@ -343,6 +373,7 @@ function registryEntryActions(entry) {
   if (!entry.installed) return `<button class="button button-primary button-small" data-plugin-install="${escapeHtml(entry.id)}" type="button">安装</button>`;
   const parts = [];
   if (entry.updateAvailable) parts.push(`<button class="button button-quiet button-small" data-plugin-install="${escapeHtml(entry.id)}" type="button">更新</button>`);
+  if (!entry.updateAvailable) parts.push(`<button class="button button-quiet button-small" data-plugin-manage="${escapeHtml(entry.id)}" type="button">${pluginNeedsConnection(entry) ? "连接账号" : "查看站点"}</button>`);
   parts.push(`<button class="icon-button danger-icon" data-plugin-uninstall="${escapeHtml(entry.id)}" type="button" title="移除插件" aria-label="移除插件">${icon("trash-2", { className: "icon" })}</button>`);
   return parts.join("");
 }
@@ -356,7 +387,7 @@ function registryRow(entry) {
       <span class="plugin-row-icon is-registry" aria-hidden="true">${pluginInitial(entry)}</span>
       <button class="plugin-row-toggle" type="button" data-registry-toggle="${escapeHtml(entry.id)}" aria-expanded="${expanded}" title="${escapeHtml(entry.description || entry.name || entry.id)}">
         <span class="plugin-row-main">
-          <span class="plugin-row-line1"><span class="plugin-row-name">${escapeHtml(entry.name || entry.id)}</span>${registryEntryBadges(entry)}</span>
+          <span class="plugin-row-line1"><span class="plugin-row-name">${escapeHtml(entry.name || entry.id)}</span>${registryEntryBadges(entry)}${pluginAuthBadges(entry)}</span>
           <span class="plugin-row-line2"><span class="plugin-row-host">${escapeHtml((entry.hosts || []).join(" / "))}</span><span class="plugin-row-meta">v${escapeHtml(entry.version || "?")}${entry.installed ? " · 已安装" : ""}</span></span>
         </span>
       </button>
@@ -383,14 +414,13 @@ function registryDetail(entry) {
       ["停用原因", entry.status === "obsolete" ? entry.obsoleteReason || "" : ""],
       ["域名", (entry.hosts || []).join(" / ")],
       ["采集方式", PLUGIN_MODE_LABELS[details.mode] || ""],
-      ["认证", details.authLabel || ""],
       ["分类", PLUGIN_CATEGORY_LABELS[details.category] || details.category || ""],
       ["采集端点", details.endpoint || ""],
       ["页面路径", (details.paths || []).join(" / ")],
       ["响应格式", details.responseFormat || ""],
       ["安装时间", entry.installed && details.installedAt ? formatPluginTime(details.installedAt) : ""]
     ],
-    note
+    note: [note, pluginAuthDetails(entry)].filter(Boolean).join("<br>")
   });
 }
 
@@ -614,6 +644,7 @@ function renderPluginWorkspace() {
 function applyPluginWorkspace(workspace) {
   if (!workspace) return;
   state.pluginWorkspace = workspace;
+  state.authStatus = workspace.authStatus || state.authStatus;
   renderPluginWorkspace();
 }
 
@@ -828,6 +859,7 @@ function stationCard(station) {
         ${host && host !== name ? `<span class="station-host">${escapeHtml(host)}</span>` : ""}
         ${badges}
       </div>
+      ${stationAuthConnections(station)}
       <div class="station-recharge" data-station-recharge>${escapeHtml(stationRechargeSummary(station))}</div>
       <div class="station-query-status" data-query-status role="status" aria-live="polite" aria-atomic="true" hidden>
         <progress max="1" value="0" aria-label="站点模型查询进度"></progress>
@@ -1326,6 +1358,8 @@ async function refreshStation(stationId) {
     await persistStations();
     const data = await callService("REFRESH_STATION", { stationId: station.id, ...(sourceTabId === undefined ? {} : { sourceTabId }) });
     state.stations = data.stations || state.stations;
+    state.authStatus = data.authStatus || state.authStatus;
+    renderPluginInstalled();
     const snapshot = (data.snapshots || []).find(row => row.stationId === station.id);
     if (!snapshot) throw new Error("未返回该站点的查询结果");
     const status = snapshot.status === "success" ? "success" : snapshot.status === "partial" ? "partial" : "error";
@@ -1616,6 +1650,7 @@ async function load() {
   try {
     const [data, pluginWorkspace] = await Promise.all([callService("GET_DASHBOARD"), callService("GET_PLUGIN_WORKSPACE")]);
     state.pluginWorkspace = pluginWorkspace;
+    state.authStatus = pluginWorkspace.authStatus || data.authStatus || [];
     state.stations = data.stations || [];
     state.sitePlugins = pluginWorkspace.catalog?.length ? pluginWorkspace.catalog : data.sitePlugins || [];
     state.settings = data.settings;
@@ -1893,6 +1928,51 @@ $("#dev-plugin-file").addEventListener("change", async event => {
     event.target.value = "";
   }
 });
+function applyAuthData(data) {
+  const openRows = [...document.querySelectorAll(".station-auth[open]")].map(node => [node.dataset.authStation, node.dataset.authScope]);
+  state.authStatus = data.authStatus || [];
+  state.stations = data.stations || state.stations;
+  renderPluginInstalled();
+  for (const node of document.querySelectorAll(".station-auth")) {
+    if (openRows.some(([id, scope]) => id === node.dataset.authStation && scope === node.dataset.authScope)) node.open = true;
+  }
+}
+
+$("#plugin-installed-list").addEventListener("click", async event => {
+  const openButton = event.target.closest("[data-auth-open]");
+  if (openButton) {
+    try { await chrome.tabs.create({ url: openButton.dataset.authOpen }); }
+    catch (error) { toast(error.message); }
+    return;
+  }
+  const button = event.target.closest("[data-auth-renew]");
+  if (!button) return;
+  button.disabled = true;
+  try {
+    applyAuthData(await callService("AUTH_RENEW_NOW", { stationId: button.dataset.authRenew }));
+    toast("检查结束，连接状态已更新");
+  } catch (error) { toast(error.message); }
+  finally { button.disabled = false; }
+});
+$("#plugin-installed-list").addEventListener("submit", async event => {
+  const form = event.target.closest("[data-auth-token-form]");
+  if (!form) return;
+  event.preventDefault();
+  const input = form.querySelector('input[name="token"]');
+  const token = input.value.trim();
+  if (!token) { toast("请先填写令牌或 uid"); return; }
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  input.disabled = true;
+  try {
+    const data = await callService("SAVE_STATION_TOKEN", { stationId: form.dataset.authTokenForm, token });
+    input.value = "";
+    applyAuthData(data);
+    toast("凭据已保存；验证状态见连接信息");
+  } catch (error) { toast(error.message); }
+  finally { button.disabled = false; input.disabled = false; }
+});
+
 function togglePluginEntry(kind, id) {
   if (kind === "registry") {
     state.expandedRegistryId = state.expandedRegistryId === id ? "" : id;
@@ -1904,6 +1984,15 @@ function togglePluginEntry(kind, id) {
 }
 
 $("#plugin-installed-list").addEventListener("click", event => {
+  const connect = event.target.closest("[data-plugin-connect]");
+  if (connect) {
+    state.expandedInstalledId = connect.dataset.pluginConnect;
+    renderPluginInstalled();
+    const row = [...document.querySelectorAll("[data-plugin-row]")].find(node => node.dataset.pluginRow === connect.dataset.pluginConnect);
+    const connection = row?.closest(".plugin-entry")?.querySelector(".station-auth");
+    if (connection) { connection.open = true; connection.querySelector("summary")?.focus(); }
+    return;
+  }
   const toggle = event.target.closest("[data-plugin-toggle]");
   if (toggle) {
     togglePluginEntry("installed", toggle.dataset.pluginToggle);
@@ -1923,6 +2012,16 @@ $("#plugin-installed-list").addEventListener("click", event => {
   if (removeButton) uninstallPluginVersion(removeButton.dataset.pluginUninstall);
 });
 $("#plugin-registry-list").addEventListener("click", event => {
+  const manage = event.target.closest("[data-plugin-manage]");
+  if (manage) {
+    state.expandedInstalledId = manage.dataset.pluginManage;
+    activateSettingsView("installed");
+    renderPluginInstalled();
+    const row = [...document.querySelectorAll("[data-plugin-row]")].find(node => node.dataset.pluginRow === manage.dataset.pluginManage);
+    row?.scrollIntoView({ block: "center" });
+    row?.querySelector("[data-plugin-connect], [data-plugin-toggle]")?.focus();
+    return;
+  }
   const toggle = event.target.closest("[data-registry-toggle]");
   if (toggle) {
     togglePluginEntry("registry", toggle.dataset.registryToggle);

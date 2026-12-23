@@ -305,7 +305,7 @@ request: requestPolicy(ENDPOINT, {
 - `cookieRefreshAuth` 的 `accessTokenPath` / `expiresAtPath` 相对响应体写完整路径（`data.access_token`），原样用。
 - 页面续期声明（`pageAuth.refresh`）的 `accessTokenKey` / `refreshTokenKey` / `expiresInKey` 写的是响应体里的片段，映射时会自动拼上 `responsePath`（默认 `data`）。所以插件里写 `access_token`，不是 `data.access_token`。
 
-`expiresInKey` 读的是「多少秒后过期」，落仓时换成绝对毫秒。没有这个字段的站（all-in-one 那类一个接口返回全部信息的）按兜底 30 分钟算：够用，也不会把请求打成每分钟一次。
+`expiresInKey` 读的是「多少秒后过期」，落仓时换成绝对毫秒。只有响应未提供有效到期时间时才使用兜底值：Cookie 换令牌为 11 分钟，refresh-token 为 30 分钟，会话探活的检查有效期为 6 小时。真实短寿命凭据不会被延长为兜底 TTL；写入时只预留最多 60 秒且不超过剩余寿命十分之一的余量。
 
 四种 `kind`：
 
@@ -337,7 +337,7 @@ request: requestPolicy(ENDPOINT, {
 
 | capability | 判断依据 | 面板操作 |
 | --- | --- | --- |
-| `auto-renew` | `cookie` 或 `refresh-token` | 立即检查、打开站点；令牌输入按声明开放 |
+| `auto-renew` | `cookie` 或 `refresh-token` | 立即检查、打开站点；refresh-token 需从登录页面取得完整刷新凭据，不提供仅粘 access token 的入口 |
 | `probe-only` | `session-probe` | 立即检查、打开站点；检查不会延长会话 |
 | `page-session` | `pageAuth` 且没有续期机制，或显式 `sessionReuse` | 打开站点，采集时复用；没有后台检查 |
 | `manual-token` | `manual-token` | 保存令牌、打开站点；没有后台续期 |
@@ -354,6 +354,18 @@ request: requestPolicy(ENDPOINT, {
 ```
 
 `test/auth-capabilities.test.js` 已接入 `npm test`。新增页面认证而缺少复用说明时，`authCapabilityDeclarationIssues` 会报告插件及用途；已有 renewal 或 `pageAuth.refresh` 继续由原入口推导。声明代表代码具备该机制，线上可用性仍要通过站点请求验证。取得可靠端点与响应样本后再补充对应续期声明。
+
+### 验证状态与凭据更新
+
+插件中心和比价页共用 `src/shared/auth-view.js`。界面从能力、凭据是否存在、检查时间和到期时间派生状态；不把凭据原文传到 UI。`price` 与 `recharge` 分开呈现，最近采集成功时间分别取已有价格快照和充值记录。
+
+- 手动保存或页面交回凭据只表示「已保存」。只有真实 refresh / probe 成功才产生后台验证记录；`manual-token` 不排任务，`page-session` 不出现立即检查。
+- `updateStationAuth` 在同一笔本地存储更新中写入 access token、轮换后的 refresh token 和续期状态。共享凭据 key 的读改写串行；写入时比对发请求前的凭据及其生命周期。删除、换源、换认证或卸载使在途响应失效，即使首次 Cookie 续期开始时还没有 token，也不会被迟到响应重建凭据；新的合法首次续期仍可从空记录写入。生命周期只保留在当前 worker 内，不进入存储或消息。
+- 保存站点时，请求认证为 `none` 只表示报价可匿名读取，不删除插件管理的账号与续期凭据；更改站点地址、认证类型或删除站点时，仍清除对应旧凭据。
+- 对声明 refresh 的 localStorage 登录，`core/page-auth-sync.js` 在已有同源页面加载或 SPA 跳转时读入插件指定的存储键，再执行后台验证；续期前后同步页面，不主动创建标签页。`pageRefreshToken` 仅在凭据仓内标记上一次页面版本，不进入状态消息；关页期间连续轮换后重开旧页，先将仓里的新凭据写回，而不是用旧页回滚仓。写回前再次比对页面凭据，期间重新登录的会话优先保留。
+- alarm、手动检查与采集复用同一续期执行器，并按站点合并并发请求。401/403 或明确缺少可执行凭据时提供重新连接入口；网络错误、5xx 等先记未知，按 15 分钟起、上限 6 小时退避，第三次连续失败才进入需重连状态。
+- 失败保留旧凭据；不记录异常正文、完整私有响应或认证字段。短寿命站按真实到期时间排期，无已知到期时间的探活站按最近检查时间进入 6 小时慢档。
+- `request.renewalEvidence` 记录声明的验证范围。`fun123` 已于 2026-12-22 实测响应字段、access / refresh 轮换和凭据仓保存；`all-in-one` 仍保留登录态实测限制。该证据不代表其他账号或所有同模板站点已经验证。
 
 ## 新增一个站点
 

@@ -31,6 +31,7 @@ function normalizeCredential(value) {
     password: String(value?.password || ""),
     expiresAt: positiveOrNull(value?.expiresAt),
     refreshToken: String(value?.refreshToken || ""),
+    ...(value?.pageRefreshToken ? { pageRefreshToken: String(value.pageRefreshToken) } : {}),
     lastRenewedAt: positiveOrNull(value?.lastRenewedAt),
     lastCheckedAt: positiveOrNull(value?.lastCheckedAt),
     renewFailures: Number.isFinite(failures) && failures > 0 ? Math.floor(failures) : 0,
@@ -72,45 +73,113 @@ async function readStationCredentials(chromeApi) {
   return { area: writeArea(chromeApi), credentials };
 }
 
-export async function setStationCredential(stationId, credential = {}, chromeApi = globalThis.chrome) {
-  const { area, credentials } = await readStationCredentials(chromeApi);
-  if (!area) return;
-  // 只替换四段认证字段，续期状态沿用仓里已有的，避免采集把 expiresAt 冲掉。
-  // identity 是 New-API 那类站的用户 ID（New-Api-User 头），不参与过期，但要能无头取到才探得了活。
-  const value = {
-    ...normalizeCredential(credentials[stationId]),
-    token: String(credential.token || ""),
-    ...(credential.identity === undefined ? {} : { identity: String(credential.identity || "") }),
-    username: String(credential.username || ""),
-    password: String(credential.password || "")
-  };
-  if (value.token || value.identity || value.username || value.password) credentials[stationId] = value;
-  else delete credentials[stationId];
-  await area.set({ [KEY]: credentials });
-  await clearSessionValue(chromeApi, KEY, area);
+// 凭据共用一个 storage key。所有读改写串行，避免两个站点续期互相丢记录。
+const credentialWrites = new WeakMap();
+
+// 删除/换源可能发生在首次 cookie 续期之前，空 token 比较识别不了这种失效。
+// 生命周期只在当前 worker 内跟踪：worker 退出即无在途请求，不改存储或消息合同。
+const credentialLifetimes = new WeakMap();
+const credentialSnapshots = new WeakMap();
+
+function credentialLifetime(stationId, chromeApi) {
+  const area = writeArea(chromeApi);
+  if (!area) return null;
+  let lifetimes = credentialLifetimes.get(area);
+  if (!lifetimes) credentialLifetimes.set(area, lifetimes = new Map());
+  if (!lifetimes.has(stationId)) lifetimes.set(stationId, {});
+  return lifetimes.get(stationId);
+}
+
+function invalidateCredential(stationId, chromeApi) {
+  credentialLifetimes.get(writeArea(chromeApi))?.delete(stationId);
+}
+
+export function isStationCredentialCurrent(stationId, expected, chromeApi = globalThis.chrome) {
+  return !credentialSnapshots.has(expected) || credentialSnapshots.get(expected) === credentialLifetime(stationId, chromeApi);
+}
+
+function mutateCredentials(chromeApi, mutate) {
+  const area = writeArea(chromeApi);
+  if (!area) return Promise.resolve(null);
+  const previous = credentialWrites.get(area) || Promise.resolve();
+  const task = previous.catch(() => {}).then(async () => {
+    const { credentials } = await readStationCredentials(chromeApi);
+    const result = mutate(credentials);
+    if (result === false) return null;
+    await area.set({ [KEY]: credentials });
+    await clearSessionValue(chromeApi, KEY, area);
+    return result;
+  });
+  credentialWrites.set(area, task);
+  void task.finally(() => {
+    if (credentialWrites.get(area) === task) credentialWrites.delete(area);
+  }).catch(() => {});
+  return task;
+}
+
+// access/refresh 轮换必须一次写入；expected 防止晚到的网络响应盖掉刚重连的凭据。
+export function updateStationAuth(stationId, patch = {}, chromeApi = globalThis.chrome, expected = null) {
+  return mutateCredentials(chromeApi, credentials => {
+    if (!isStationCredentialCurrent(stationId, expected, chromeApi)) return false;
+    const existing = normalizeCredential(credentials[stationId]);
+    if (expected && (existing.token !== String(expected.token || "") || existing.refreshToken !== String(expected.refreshToken || "") || existing.identity !== String(expected.identity || ""))) return false;
+    const value = normalizeCredential({ ...existing, ...patch });
+    credentials[stationId] = value;
+    return value;
+  });
+}
+
+// 只给界面派生能力所需的布尔值；refreshToken 绝不进入消息快照。
+export async function listStationAuthStates(chromeApi = globalThis.chrome) {
+  const { credentials } = await readStationCredentials(chromeApi);
+  return Object.entries(credentials).map(([stationId, value]) => {
+    const { refreshToken, ...renewal } = pickRenewal(value);
+    return { stationId, ...renewal, hasToken: Boolean(value.token), hasIdentity: Boolean(value.identity), hasRefreshToken: Boolean(refreshToken) };
+  });
+}
+export function setStationCredential(stationId, credential = {}, chromeApi = globalThis.chrome) {
+  return mutateCredentials(chromeApi, credentials => {
+    // 保持既有替换语义；续期字段沿用，identity 未提交时保留。
+    const value = {
+      ...normalizeCredential(credentials[stationId]),
+      token: String(credential.token || ""),
+      ...(credential.identity === undefined ? {} : { identity: String(credential.identity || "") }),
+      username: String(credential.username || ""),
+      password: String(credential.password || "")
+    };
+    if (value.token || value.identity || value.username || value.password) credentials[stationId] = value;
+    else {
+      invalidateCredential(stationId, chromeApi);
+      delete credentials[stationId];
+    }
+  });
 }
 
 // 一次给出三段凭据加续期状态：续期执行器要 token、refreshToken、expiresAt 与计数一起看，
 // 分两次读会拿到不一致的快照。旧调用方只读 token / username / password，超集不影响。
 export async function getStationCredential(stationId, chromeApi = globalThis.chrome) {
+  const lifetime = credentialLifetime(stationId, chromeApi);
   const { credentials } = await readStationCredentials(chromeApi);
-  return credentials[stationId] || normalizeCredential(undefined);
+  const value = credentials[stationId] || normalizeCredential(undefined);
+  credentialSnapshots.set(value, lifetime);
+  return value;
 }
 
 export async function removeStationCredential(stationId, chromeApi = globalThis.chrome) {
-  return setStationCredential(stationId, {}, chromeApi);
+  invalidateCredential(stationId, chromeApi);
+  return mutateCredentials(chromeApi, credentials => {
+    delete credentials[stationId];
+  });
 }
 
 // 续期状态可以独立落盘：只靠 cookie 认人的站（没有存过 token）也要能记 ok / needsLogin。
 export async function setStationRenewal(stationId, patch = {}, chromeApi = globalThis.chrome) {
-  const { area, credentials } = await readStationCredentials(chromeApi);
-  if (!area) return null;
-  const existing = credentials[stationId];
-  const value = normalizeCredential({ ...existing, ...pickRenewal({ ...existing, ...patch }) });
-  credentials[stationId] = value;
-  await area.set({ [KEY]: credentials });
-  await clearSessionValue(chromeApi, KEY, area);
-  return pickRenewal(value);
+  return mutateCredentials(chromeApi, credentials => {
+    const existing = credentials[stationId];
+    const value = normalizeCredential({ ...existing, ...pickRenewal({ ...existing, ...patch }) });
+    credentials[stationId] = value;
+    return pickRenewal(value);
+  });
 }
 
 export async function getStationRenewal(stationId, chromeApi = globalThis.chrome) {
@@ -121,16 +190,14 @@ export async function getStationRenewal(stationId, chromeApi = globalThis.chrome
 // 只清续期状态，不动 token / identity / username / password：重新登录前先把它置回未知，
 // 免得面板继续显示「已登录」。那四段是另外的事。
 export async function clearStationRenewal(stationId, chromeApi = globalThis.chrome) {
-  const { area, credentials } = await readStationCredentials(chromeApi);
-  if (!area) return null;
-  const id = String(stationId || "");
-  const existing = credentials[id];
-  if (!existing) return pickRenewal(undefined);
-  const value = normalizeCredential({ ...existing, ...RENEWAL_DEFAULTS });
-  credentials[id] = value;
-  await area.set({ [KEY]: credentials });
-  await clearSessionValue(chromeApi, KEY, area);
-  return pickRenewal(value);
+  invalidateCredential(stationId, chromeApi);
+  return mutateCredentials(chromeApi, credentials => {
+    const id = String(stationId || "");
+    if (!credentials[id]) return pickRenewal(undefined);
+    const value = normalizeCredential({ ...credentials[id], ...RENEWAL_DEFAULTS, pageRefreshToken: "" });
+    credentials[id] = value;
+    return pickRenewal(value);
+  });
 }
 
 // 保活排期要一次看到全站的续期状态，逐站读会把仓读 N 遍。

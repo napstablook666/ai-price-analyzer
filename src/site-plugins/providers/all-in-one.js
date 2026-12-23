@@ -63,6 +63,7 @@ const pluginSource = {
     priceKeys: ALL_IN_ONE_PRICE_KEYS,
     credentials: "include",
     pageAuth,
+    renewalEvidence: "按现有租户认证契约尝试续期；响应及 refresh token 轮换待登录态实测。",
     skipCapture: true
   })
 };

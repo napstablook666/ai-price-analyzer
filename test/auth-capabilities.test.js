@@ -10,6 +10,7 @@ import { resetSitePluginLoader } from "../src/site-plugins/loader.js";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { escapeHtml } from "../src/shared/ui.js";
+import { authConnectionMarkup, authStatusSummary } from "../src/shared/auth-view.js";
 const providers = new Map(SITE_PLUGIN_CATALOG.map(entry => [entry.id, entry.load().sitePlugin]));
 const CREDENTIAL_KEY = "ai-price-analyzer:tokens";
 let workerSequence = 0;
@@ -26,6 +27,7 @@ async function withAuthWorker(ids, callback) {
   };
   const local = { [CREDENTIAL_KEY]: Object.fromEntries(ids.map(id => [id, { token: "first-access", refreshToken: "first-refresh", status: "unknown", lastCheckedAt: now, expiresAt: 1 }])) };
   const alarms = new Map();
+  const pendingTransactions = new Set();
   const requests = [];
   let listener;
   let status = 200;
@@ -51,7 +53,12 @@ async function withAuthWorker(ids, callback) {
           };
         }
       };
-      setTimeout(() => transaction.oncomplete?.(), 0);
+      const completion = new Promise(resolve => setTimeout(() => {
+        transaction.oncomplete?.();
+        pendingTransactions.delete(completion);
+        resolve();
+      }, 0));
+      pendingTransactions.add(completion);
       return transaction;
     }
   };
@@ -89,6 +96,11 @@ async function withAuthWorker(ids, callback) {
   resetSitePluginLoader();
   try { await worker.reboot(); await callback(worker); }
   finally {
+    // GET_DASHBOARD 会启动异步保活；等真实产品链的事务完成再撤掉浏览器边界。
+    do {
+      await Promise.all([...pendingTransactions]);
+      await new Promise(resolve => setImmediate(resolve));
+    } while (pendingTransactions.size);
     resetSitePluginLoader();
     for (const [key, value] of Object.entries(previous)) if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
   }
@@ -180,11 +192,11 @@ function authPanelHarness(data) {
   };
   const opened = [];
   const context = {
-    state: { data }, $: node, escapeHtml, Date,
+    state: { data }, $: node, escapeHtml, Date, authConnectionMarkup, authStatusSummary,
     chrome: { tabs: { create: async options => { opened.push(options.url); } } },
     toast() {}, callService: async () => assert.fail("opening a site must not renew or save credentials")
   };
-  const renderer = source.slice(source.indexOf("const AUTH_KIND_LABELS ="), source.indexOf("function render(data,"));
+  const renderer = source.slice(source.indexOf("function renderAuthStatus()"), source.indexOf("function render(data,"));
   const events = source.slice(source.indexOf('$("#auth-status-results").addEventListener("click"'), source.indexOf('$("#close-refresh-progress").addEventListener'));
   assert.ok(renderer.length > 100 && events.length > 100);
   runInNewContext(`${renderer}\n${events}`, context);
@@ -201,9 +213,10 @@ test("login panel uses actual capability rows, preserves long names, and only of
     panel.render();
     const html = panel.node("#auth-status-results").innerHTML;
     const rows = [...html.matchAll(/<li class="auth-status-row[\s\S]*?<\/li>/g)].map(match => match[0]);
-    assert.equal(rows.length, 6);
+    assert.equal(rows.length, data.authStatus.length);
+    assert.equal(rows.filter(markup => markup.includes('data-auth-station="jiji"')).length, 2, "价格与充值各自显示状态");
     for (const row of data.authStatus) {
-      const markup = rows.find(value => value.includes(`>${escapeHtml(row.stationName)}</span>`));
+      const markup = rows.find(value => value.includes(`>${escapeHtml(row.stationName)}</span>`) && value.includes(`data-auth-scope="${row.authScope}"`));
       assert.ok(markup, row.stationId);
       assert.ok(markup.includes(row.capabilityLabel));
       assert.equal(markup.includes(`data-auth-renew="${row.stationId}"`), row.canCheck);
@@ -213,7 +226,7 @@ test("login panel uses actual capability rows, preserves long names, and only of
         assert.doesNotMatch(markup, /从未检查|页面续期/);
       }
       if (row.capability === "manual-token") {
-        assert.match(markup, /手动令牌，无后台检查/);
+        assert.match(markup, /无后台检查；保存令牌不代表验证成功/);
         assert.doesNotMatch(markup, /采集时复用/);
       }
       if (row.authScope === "recharge") assert.match(markup, /充值/);

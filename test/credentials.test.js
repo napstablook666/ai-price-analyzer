@@ -9,7 +9,9 @@ import {
   removeStationCredential,
   setModelAssistantKey,
   setStationCredential,
-  setStationRenewal
+  setStationRenewal,
+  updateStationAuth,
+  listStationAuthStates
 } from "../src/shared/credentials.js";
 
 const TOKENS = "ai-price-analyzer:tokens";
@@ -188,4 +190,62 @@ test("一次列出全站续期状态，按站点名排序", async () => {
   assert.equal(rows[0].status, "needsLogin");
   assert.equal(rows[0].renewFailures, 3);
   assert.equal(rows[1].expiresAt, 1800000000000);
+});
+
+
+test("多个站点并发写同一存储键，不丢凭据或续期状态", async () => {
+  const chromeApi = fakeChrome();
+  await Promise.all(Array.from({ length: 12 }, (_, index) => updateStationAuth(`site-${index}`, {
+    token: `access-${index}`, refreshToken: `refresh-${index}`, status: "ok", lastCheckedAt: 1800000000000
+  }, chromeApi)));
+  const stored = chromeApi.local.dump()[TOKENS];
+  assert.equal(Object.keys(stored).length, 12);
+  for (let index = 0; index < 12; index++) {
+    assert.equal(stored[`site-${index}`].token, `access-${index}`);
+    assert.equal(stored[`site-${index}`].refreshToken, `refresh-${index}`);
+    assert.equal(stored[`site-${index}`].lastCheckedAt, 1800000000000);
+  }
+});
+
+test("旧响应和已删除站点的响应不覆盖新凭据，轮换成对原子落盘", async () => {
+  const chromeApi = fakeChrome();
+  await updateStationAuth("site-a", { token: "old-access", refreshToken: "old-refresh", identity: "42" }, chromeApi);
+  const expected = await getStationCredential("site-a", chromeApi);
+  await updateStationAuth("site-a", { token: "new-access", refreshToken: "new-refresh" }, chromeApi);
+  assert.equal(await updateStationAuth("site-a", { token: "late-access", refreshToken: "late-refresh", status: "ok" }, chromeApi, expected), null);
+  assert.equal((await getStationCredential("site-a", chromeApi)).token, "new-access");
+  assert.equal((await getStationCredential("site-a", chromeApi)).refreshToken, "new-refresh");
+  const beforeDelete = await getStationCredential("site-a", chromeApi);
+  await removeStationCredential("site-a", chromeApi);
+  assert.equal(await updateStationAuth("site-a", { token: "late-access" }, chromeApi, beforeDelete), null);
+  assert.deepEqual(chromeApi.local.dump()[TOKENS], {}, "带身份的凭据也必须彻底删除");
+});
+
+
+for (const seeded of [false, true]) {
+  test(`无 token 的${seeded ? "空记录" : "首次续期"}在删除后失效，同 id 重建不接受旧响应`, async () => {
+    const chromeApi = fakeChrome();
+    if (seeded) await setStationRenewal("site-a", { status: "unknown" }, chromeApi);
+    const expected = await getStationCredential("site-a", chromeApi);
+    await removeStationCredential("site-a", chromeApi);
+    await setStationRenewal("site-a", { status: "unknown" }, chromeApi);
+    assert.equal(await updateStationAuth("site-a", { token: "late-access", status: "ok" }, chromeApi, expected), null);
+    const current = await getStationCredential("site-a", chromeApi);
+    assert.equal(current.token, "");
+    assert.equal((await updateStationAuth("site-a", { token: "first-valid-access", status: "ok" }, chromeApi, current)).token, "first-valid-access");
+    assert.deepEqual(Reflect.ownKeys(current), Object.keys(current), "生命周期标记只在模块内部，不进入存储或消息");
+  });
+}
+test("状态快照只含凭据存在布尔值，失败写入不会阻塞后续保存", async () => {
+  const chromeApi = fakeChrome();
+  const set = chromeApi.local.set;
+  chromeApi.local.set = async () => { throw new Error("storage unavailable"); };
+  await assert.rejects(updateStationAuth("site-a", { token: "failed" }, chromeApi));
+  chromeApi.local.set = set;
+  await updateStationAuth("site-a", { token: "private-access", refreshToken: "private-refresh", identity: "private-id", pageRefreshToken: "private-page-refresh" }, chromeApi);
+  const states = await listStationAuthStates(chromeApi);
+  assert.equal(states[0].hasToken, true);
+  assert.equal(states[0].hasRefreshToken, true);
+  assert.equal(states[0].hasIdentity, true);
+  assert.doesNotMatch(JSON.stringify(states), /private-access|private-refresh|private-id|private-page-refresh/);
 });

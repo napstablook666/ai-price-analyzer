@@ -85,6 +85,7 @@ HTTP/业务认证失败、格式变化和网络失败只影响充值记录，主
 | `username` / `password` | 站点账号，用户在设置里填的 |
 | `expiresAt` | token 到期时间（毫秒）。`null` 表示没有已知到期时间，服务端仍可能使其失效 |
 | `refreshToken` | refresh 令牌，`kind: "refresh-token"` 用 |
+| `pageRefreshToken` | 上一次与页面同步的 refresh 版本，仅用于识别旧页面；与令牌一起留在凭据仓，不进入 UI 状态快照 |
 | `lastRenewedAt` | 上次续期成功时间（毫秒），面板上的「上次续期」读它 |
 | `lastCheckedAt` | 上次无头检查时间（毫秒）。无过期时间的站靠它区分「探过」和「没探过」 |
 | `nextCheckAt` | 面板用的下次检查时间（毫秒）：不落仓，`authStatusForUi` 从 `chrome.alarms` 的 `scheduledTime` 现算 |
@@ -116,7 +117,7 @@ chrome.alarms 重排下一次（成功按新 expiresAt，失败退避）
 - 失败退避 `15min × 2^(n-1)`，封顶 `6h`；网络、5xx 这类可能自己好的失败连续 `3` 次才转成 `needsLogin`，在此之前只是 `unknown`。401/403 与「仓里没有凭据」是确定的失败，当次就转 `needsLogin`，不等三次。
 - `kind: "manual-token"` 不排期，扩展没有可调用的续期机制，到期和撤销由服务端决定。
 - 没有 `expiresAt` 且从没探过 → `now + 1min` 先探一次；探过之后还是拿不到过期时间 → 退 6 小时慢档（`slowPathMs`）。探不出来就是探不出来，按分钟锤只会撞风控。
-- 续期 TTL 有下限 `MIN_TTL_MS`（11 分钟，`src/core/renewal.js`）：小于保活提前量时排期窗口会塌成一个槽，变成每分钟续一次。refresh 响应不带 `expires_in` 时用 `DEFAULT_REFRESH_TTL_MS`（30 分钟），不要退到分钟级兜底。
+- 兜底 TTL 仅在服务端未返回有效到期时间时使用：Cookie 为 11 分钟，refresh-token 为 30 分钟。服务端返回的短寿命不会被抬高；写入时最多扣 60 秒且不超过剩余寿命的十分之一。短寿命排期按真实到期点缩短检查窗口。
 
 `chrome.alarms` 有数量上限，所以前 `480` 个站一站点一个 alarm，超出的按 `20` 个一批合成 sweep alarm（`KEEPALIVE_ALARM_LIMIT` / `KEEPALIVE_SWEEP_SIZE`）。
 
@@ -135,6 +136,10 @@ chrome.alarms 重排下一次（成功按新 expiresAt，失败退避）
 登录态面板按 `core/auth-capabilities.js` 返回的能力提供操作：自动续期和仅探活可“立即检查”，页面登录态只在采集时复用并提供“打开站点”；适用的令牌站可展开保存“令牌 / uid”。没有后台检查能力的行不显示该按钮。`authScope` 区分模型价格与充值方案，避免把公开价格站的充值登录要求套到模型采集上。
 
 页面侧续出来的令牌通过消息回传 worker 回写仓。轮换后的 refresh 令牌必须回传，否则浏览器重开之后无头续期手里是旧的那把，第二次续期必然 401。
+
+对 localStorage refresh 站点，`core/page-auth-sync.js` 只在已有同源标签页读取插件声明的键与路径；HTTPS 页面加载完成或 SPA 跳转时接回登录凭据，续期前后也复用这条同步路径。后台关页续期后重开旧页面，凭 `pageRefreshToken` 识别旧版本并写回最新轮换结果；写回前再次比较页面版本，避免盖掉刚发生的重新登录。同步不创建标签页，页面暂时关闭不阻断已有凭据的无头续期。
+
+凭据仓同时比较请求前的值与 worker 内生命周期。删除站点、换源、换认证或卸载插件会使旧生命周期失效；首次 Cookie 续期尚无 token 也受同一约束。随后新的合法续期仍可从空记录写入，生命周期标记不落盘。`test/credentials.test.js`、`test/renewal.test.js` 与 `test/refresh-preflight.test.js` 覆盖空凭据、延迟响应及真实配置入口。
 
 ### 插件声明决定续期能力
 

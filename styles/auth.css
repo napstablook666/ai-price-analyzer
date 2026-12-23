@@ -1,0 +1,36 @@
+.auth-status-row { display: grid; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--surface-2); font-size: 12px; }
+.auth-status-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; min-width: 0; }
+.auth-status-site { min-width: 0; overflow-wrap: anywhere; color: var(--text); font-weight: 600; }
+.auth-status-scope, .auth-capability, .auth-evidence { color: var(--text-2); }
+.auth-status-label { font-weight: 600; }
+.auth-reconnect .auth-status-label { color: var(--danger); }
+.auth-verified .auth-status-label { color: var(--ok); }
+.auth-unknown .auth-status-label { color: var(--warn); }
+.auth-capability, .auth-evidence { margin: 0; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.auth-status-kind { color: var(--text); font-weight: 500; }
+.auth-evidence { padding-inline-start: 8px; border-inline-start: 2px solid var(--warn); }
+.auth-status-facts { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; font-size: 12px; }
+.auth-status-facts > div { min-width: 0; }
+.auth-status-facts dt { color: var(--text-2); }
+.auth-status-facts dd { margin: 2px 0 0; color: var(--text); }
+.auth-status-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.auth-status-actions .button { min-height: 32px; font-size: 12px; }
+.auth-token-details { max-width: 100%; }
+.auth-token-details > summary { padding: 7px 0; color: var(--text-2); cursor: pointer; }
+.auth-token-form { display: flex; gap: 6px; margin-top: 6px; max-width: 100%; }
+.auth-token-form input { flex: 1; min-width: 0; width: 200px; min-height: 32px; padding: 0 8px; font-size: 12px; }
+.station-auth { margin-top: 10px; border-top: 1px solid var(--line); }
+.station-auth > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 36px; padding: 8px 0; color: var(--text-2); font-size: 12px; cursor: pointer; }
+.station-auth > summary::before { content: "+"; color: var(--text-3); }
+.station-auth[open] > summary::before { content: "−"; }
+.station-auth-body { display: grid; gap: 10px; padding: 0 0 12px; }
+.station-auth-public { margin: 8px 0 0; color: var(--text-2); font-size: 12px; }
+.auth-status-panel { max-height: 320px; }
+@media (max-width: 560px) {
+  .auth-status-row { padding: 10px; }
+  .auth-status-facts { gap: 8px 16px; }
+  .auth-token-form { flex-wrap: wrap; }
+  .auth-token-form input { width: 100%; }
+  .plugin-row { flex-wrap: wrap; }
+  .plugin-row-actions { flex-wrap: wrap; margin-inline-start: auto; }
+}

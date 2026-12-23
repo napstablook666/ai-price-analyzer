@@ -43,6 +43,7 @@ function registryHarness(count = 45) {
   };
   const blocks = [
     source.slice(source.indexOf("function pluginInitial("), source.indexOf("function pluginDetailGrid(")),
+    source.slice(source.indexOf("function pluginNeedsConnection("), source.indexOf("function stationAuthConnections(")),
     source.slice(source.indexOf("function registryEntryBadges("), source.indexOf("function updateInstalledSelection(")),
     source.slice(source.indexOf("function updateRegistrySelection("), source.indexOf("function renderLocalPlugins(")),
     source.slice(source.indexOf('$("#plugin-registry-list").addEventListener'), source.indexOf("// 同上：click 才带 shiftKey。"))
