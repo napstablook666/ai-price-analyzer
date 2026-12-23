@@ -16,6 +16,11 @@ const test = (name, optionsOrFn, maybeFn) => {
   return nodeTest(name, { ...optionsOrFn, concurrency: false }, maybeFn);
 };
 let workerSequence = 0;
+function createDeferred() {
+  let resolve;
+  const promise = new Promise(accept => { resolve = accept; });
+  return { promise, resolve };
+}
 const clone = value => value === undefined ? undefined : structuredClone(value);
 
 function memoryDatabase(seed = {}) {
@@ -904,8 +909,8 @@ for (const mutation of ["delete", "origin", "auth", "uninstall"]) {
     const station = mutation === "auth"
       ? { id: "manual-cookie", name: "Cookie", baseUrl: "https://manual-cookie.example", enabled: true, auth: { type: "none" } }
       : { id: "clawcn", name: "ClawCn", pluginId: "clawcn", baseUrl: "https://api.claw-cn.org/pricing", enabled: true, auth: { type: "none" } };
-    const started = Promise.withResolvers();
-    const response = Promise.withResolvers();
+    const started = createDeferred();
+    const response = createDeferred();
     t.mock.method(globalThis, "fetch", async () => { started.resolve(); return response.promise; });
     await withWorker({ stations: [station] }, {}, async (worker, stores) => {
       worker.chrome.cookies = { get: async () => ({ value: "fixture-session" }) };

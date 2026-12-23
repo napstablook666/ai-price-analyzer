@@ -20,6 +20,12 @@ import { getStationCredential, removeStationCredential, setStationCredential, se
 
 const NOW = 1800000000000;
 
+function createDeferred() {
+  let resolve;
+  const promise = new Promise(accept => { resolve = accept; });
+  return { promise, resolve };
+}
+
 // 真实凭据仓替身：只给 storage.local，让 applyPageRenewal 走真凭据模块、不经 deps 注入。
 // 之前两个写坏仓的 bug 就是被注入进来的假仓盖住的，所以这里必须用真的。
 function fakeStorageChrome() {
@@ -724,7 +730,7 @@ for (const seeded of [false, true]) {
     Object.assign(chromeApi, fakeChrome());
     if (seeded) await setStationRenewal(CLAW.id, { status: "unknown" }, chromeApi);
     let finish;
-    const started = Promise.withResolvers();
+    const started = createDeferred();
     const pending = renewStationAuth(CLAW, COOKIE_RENEWAL, {
       chrome: chromeApi, now: () => NOW,
       fetch: async () => { started.resolve(); return new Promise(resolve => { finish = resolve; }); }
@@ -746,8 +752,8 @@ for (const seeded of [false, true]) {
 test("删除时正在读取旧页面，不把页面凭据接回已删除站点", async () => {
   const page = pageAuthChrome({ auth_token: "page-at", refresh_token: "page-rt" });
   const execute = page.chromeApi.scripting.executeScript;
-  const started = Promise.withResolvers();
-  const resume = Promise.withResolvers();
+  const started = createDeferred();
+  const resume = createDeferred();
   page.chromeApi.scripting.executeScript = async options => {
     const result = await execute(options);
     started.resolve();
