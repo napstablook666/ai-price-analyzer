@@ -100,6 +100,15 @@ const publishStepAt = releaseWorkflow.indexOf("Publish GitHub Release");
 if (verifyStepAt < 0 || publishStepAt < 0 || verifyStepAt > publishStepAt) {
   problems.push("release.yml 的产物自检必须排在 Publish GitHub Release 之前");
 }
+
+// 7. 本地 release 同样必须验最终的双仓提交；行为与失败短路由发布回归钉住。
+const releaseScript = readFileSync(new URL("scripts/release.mjs", ROOT), "utf8");
+if (!releaseScript.includes('node(["scripts/verify-clean.mjs", `--extension-ref=${extensionCommit}`, `--plugins-ref=${pluginsCommit}`])')) {
+  problems.push("release.mjs 必须把最终两仓 commit 显式传给 verify-clean.mjs");
+}
+if (!verifyChain.includes("npm test") || !listed.includes("test/release-preflight.test.js")) {
+  problems.push("最终发布候选回归必须经过 npm test 接入 verify");
+}
 if (problems.length > 0) {
   console.error(`护栏覆盖率检查失败，${problems.length} 处：`);
   for (const line of problems) console.error(`  ${line}`);

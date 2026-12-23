@@ -1,78 +1,73 @@
 #!/usr/bin/env node
-// 在干净签出上跑一遍验收，证明「说的是 HEAD 绿，不是脏工作树绿」。
-//
-// 由来：11-14 那次说「HEAD 绿」，其实只在脏工作树里绿过一遍，
-// 干净签出跑是 267/268 —— 有个用例的更新还压在别人没提交的改动里。
-//
-// 规则：工作区必须干净，否则直接拒绝（先提交或 stash）。
-// 做的事：git worktree add --detach 到临时目录 → 跑全套 → 拆掉 worktree。
-//
-// 用法：node scripts/verify-clean.mjs [--keep] [--dirty-ok]
+// 隔离签出扩展与插件的指定提交，验证的组合不受任一活工作树影响。
+// --dirty-ok 只验提交、不含本地改动；正式 release 必须先提交最终候选再调用。
+// 用法：node scripts/verify-clean.mjs [--keep] [--dirty-ok] [--extension-ref=<ref>] [--plugins-ref=<ref>]
 import { execFileSync, execSync } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const repo = resolve(root, "..");
-const pluginsDir = resolve(repo, "plugins");
-const keep = process.argv.includes("--keep");
-// 放在 extension 的同级目录，让干净签出仍能读取工作区级 AGENTS.md。
-const worktree = resolve(repo, `verify-${Date.now().toString(36)}`);
+const ROOT = fileURLToPath(new URL("../", import.meta.url));
+const git = (args, cwd) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 
-
-const git = (args, cwd = root) =>
-  execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-
-const allowDirty = process.argv.includes("--dirty-ok");
-const dirty = git(["status", "--porcelain", "--untracked-files=no"]);
-if (dirty && !allowDirty) {
-  console.error("工作区有未提交改动。先 commit 或 stash；如果那是别的会话在改，加 --dirty-ok 表示「我知道，验的是 HEAD」：\n");
-  console.error(dirty);
-  process.exit(1);
-}
-if (dirty) console.warn(`注意：这些未提交改动不在验证范围内，验的是 HEAD：\n${dirty}\n`);
-
-const head = git(["rev-parse", "--short", "HEAD"]);
-console.log(`在干净签出 ${head} 上验证\n`);
-
-if (!existsSync(pluginsDir)) {
-  console.error(`找不到插件仓库：${pluginsDir}`);
-  process.exit(1);
-}
-
-// worktree 的父目录不是工作区根，插件仓要显式指过去
-const env = { ...process.env, PLUGIN_DIR: pluginsDir };
-// verify:clean 必须跑和日常 verify 同一条链，避免干净签出漏掉新增闸门。
-// 每步写成完整命令行字符串：Windows 上 npm 是 .cmd，参数直传会触发 DEP0190
-const steps = [["全套验收", "npm run verify"]];
-
-let failed = null;
-try {
-  git(["worktree", "add", "--detach", worktree, "HEAD"]);
-  for (const [label, command] of steps) {
-    console.log(`\n── ${label}`);
-    try {
-      execSync(command, { cwd: worktree, stdio: "inherit", env });
-    } catch {
-      failed = label;
-      break;
-    }
+function verifyClean({ root = ROOT, pluginsDir = resolve(root, "..", "plugins"), extensionRef = "HEAD", pluginsRef = "HEAD", allowDirty = false, keep = false } = {}) {
+  const repos = [
+    { label: "扩展仓", cwd: root, ref: extensionRef, name: "extension" },
+    { label: "插件仓", cwd: pluginsDir, ref: pluginsRef, name: "plugins" }
+  ];
+  for (const repo of repos) {
+    if (!existsSync(join(repo.cwd, ".git"))) throw new Error(`找不到${repo.label}：${repo.cwd}`);
+    const dirty = git(["status", "--porcelain", "--untracked-files=all"], repo.cwd);
+    if (dirty && !allowDirty) throw new Error(`${repo.label}有未提交改动，请先提交。--dirty-ok 只验证提交，不包含以下改动：\n${dirty}`);
+    if (dirty) console.warn(`${repo.label}以下改动不在验证范围内，验的是 ${repo.ref}：\n${dirty}\n`);
+    repo.commit = git(["rev-parse", "--verify", `${repo.ref}^{commit}`], repo.cwd);
   }
-} finally {
-  if (keep && failed === null) {
-    console.log(`\n保留验证目录：${worktree}`);
-  } else {
-    try {
-      git(["worktree", "remove", "--force", worktree]);
-    } catch {
-      rmSync(worktree, { recursive: true, force: true });
+  const [extension, plugins] = repos;
+  console.log(`验证双仓提交：\n  extension ${extension.commit}\n  plugins   ${plugins.commit}\n`);
+  const workspace = mkdtempSync(join(tmpdir(), "ai-price-verify-"));
+  const created = [];
+  let passed = false;
+  try {
+    // guard-coverage 读取工作区层的命令约定；产品代码仍只来自两个固定提交。
+    copyFileSync(join(dirname(resolve(root)), "AGENTS.md"), join(workspace, "AGENTS.md"));
+    for (const repo of repos) {
+      repo.checkout = join(workspace, repo.name);
+      git(["worktree", "add", "--detach", repo.checkout, repo.commit], repo.cwd);
+      created.push(repo);
+    }
+    execSync("npm run verify", {
+      cwd: extension.checkout, stdio: "inherit",
+      env: { ...process.env, PLUGIN_DIR: plugins.checkout }
+    });
+    for (const repo of repos) {
+      if (git(["status", "--porcelain", "--untracked-files=all"], repo.checkout)) throw new Error(`${repo.label}验收改动了签出内容：${repo.checkout}`);
+    }
+    passed = true;
+    console.log(`\n✓ 双仓干净签出全套验收通过：extension ${extension.commit} / plugins ${plugins.commit}`);
+    return { extensionCommit: extension.commit, pluginsCommit: plugins.commit };
+  } finally {
+    if (keep && passed) console.log(`保留验证目录：${workspace}`);
+    else {
+      for (const repo of created.reverse()) git(["worktree", "remove", "--force", repo.checkout], repo.cwd);
+      rmSync(workspace, { recursive: true, force: true });
     }
   }
 }
 
-if (failed) {
-  console.error(`\n✗ 干净签出 ${head} 上「${failed}」没过 —— 这个结果才算数`);
-  process.exit(1);
+function main() {
+  const options = {};
+  for (const arg of process.argv.slice(2)) {
+    if (arg === "--dirty-ok") options.allowDirty = true;
+    else if (arg === "--keep") options.keep = true;
+    else if (arg.startsWith("--extension-ref=")) options.extensionRef = arg.slice("--extension-ref=".length);
+    else if (arg.startsWith("--plugins-ref=")) options.pluginsRef = arg.slice("--plugins-ref=".length);
+    else throw new Error(`未知参数：${arg}`);
+  }
+  verifyClean(options);
 }
-console.log(`\n✓ 干净签出 ${head} 全套验收通过`);
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { main(); }
+  catch (error) { console.error(`\n✗ 双仓干净签出验收失败：${error.message}`); process.exitCode = 1; }
+}

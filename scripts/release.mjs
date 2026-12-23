@@ -1,206 +1,140 @@
-// 一条命令走完发版：升版本、重算产物、跑闸门、两仓提交、按顺序推送、打标签。
-//
-// 为什么要有：发版的顺序依赖全是隐性知识，漏一步就多一个补丁版。
-//   - v0.27.1~v0.27.3：包造出来了但没验，连发三个补丁。
-//   - v0.30.0：tag 打在了功能提交之前，那两个提交只能跟 0.31.0 一起发。
-//   - 两仓推送有先后：扩展先推时 CI 会看到「扩展新版本 + plugins.json 旧版本」判漂移失败，只能重跑。
-// 这套顺序写进脚本，人只需要写 RELEASE_NOTES 和按下 --apply。
-//
-// 用法：
-//   node scripts/release.mjs minor                 # 只做预检并打印计划，不动任何东西
-//   node scripts/release.mjs minor --apply        # 本地执行：提交、打标签，不推
-//   node scripts/release.mjs minor --apply --push  # 连推送一起，推标签才真正发布
-//   node scripts/release.mjs patch --apply --skip-verify
-// 预检不过就什么都别做：先修干净再回来。
-
+// 一条命令走完发版：升版本 → 重算 → 两仓提交 → 验最终双仓提交 → 双仓标签 → 按序推送。
+// 用法：node scripts/release.mjs minor [--apply [--push]]
+// --apply 只执行本地操作；--push 才对外发布。验收失败保留候选提交，不创建正式标签。
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const PLUGIN_DIR = join(ROOT, "..", "plugins");
+const RELEASE_PROSE = ["RELEASE_NOTES.md", "README.md", "README.en.md", "docs/guide/install.md"];
+const RELEASE_FILES = [...RELEASE_PROSE, "manifest.json", "package.json", "src/site-plugins/catalog.js", "src/site-plugins/registry-snapshot.js", "src/shared/plugin-order.js", "src/shared/site-logos.js"];
 
 function parseArgs(argv) {
-  const args = { part: "minor", apply: false, push: false, skipVerify: false };
+  const args = { part: "minor", apply: false, push: false };
   for (const token of argv) {
     if (["major", "minor", "patch"].includes(token)) args.part = token;
     else if (token === "--apply") args.apply = true;
     else if (token === "--push") args.push = true;
-    else if (token === "--skip-verify") args.skipVerify = true;
-    else if (token === "--help" || token === "-h") {
-      console.log("用法：node scripts/release.mjs [major|minor|patch] [--apply [--push]] [--skip-verify]");
-      process.exit(0);
-    } else throw new Error(`未知参数：${token}`);
+    else throw new Error(`未知参数：${token}。用法：node scripts/release.mjs [major|minor|patch] [--apply [--push]]`);
   }
+  if (args.push && !args.apply) throw new Error("--push 必须与 --apply 一起使用");
   return args;
 }
 
-// 所有外部命令都从这里过：失败就带着命令和输出一起退出，不留半截状态给人猜。
-function run(command, args, { cwd = ROOT, quiet = false } = {}) {
-  const result = spawnSync(command, args, { cwd, encoding: "utf8" });
-  if (result.status !== 0) {
-    console.error(`\n失败：${command} ${args.join(" ")}（cwd ${cwd}）`);
-    if (result.error) console.error(String(result.error.message || result.error));
-    if (result.stdout) console.error(result.stdout.trim());
-    if (result.stderr) console.error(result.stderr.trim());
-    process.exit(1);
-  }
-  const output = (result.stdout || "").trim();
-  if (!quiet && output) console.log(output);
-  return output;
-}
-
-function git(args, options = {}) {
-  return run("git", args, { quiet: true, ...options });
+function run(command, args, { cwd, quiet = false, raw = false } = {}) {
+  const result = spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+  if (result.status !== 0) throw new Error(`${command} ${args.join(" ")}（cwd ${cwd}）失败\n${result.error?.message || ""}\n${result.stdout || ""}${result.stderr || ""}`.trim());
+  const output = result.stdout || "";
+  if (!quiet && output.trim()) console.log(output.trim());
+  return raw ? output : output.trim();
 }
 
 function bumpVersion(version, part) {
-  const [major, minor, patch] = version.split(".").map(Number);
-  if (part === "major") return `${major + 1}.0.0`;
-  if (part === "minor") return `${major}.${minor + 1}.0`;
-  return `${major}.${minor}.${patch + 1}`;
+  const values = version.split(".").map(Number);
+  const index = { major: 0, minor: 1, patch: 2 }[part];
+  values[index] += 1;
+  for (let i = index + 1; i < values.length; i += 1) values[i] = 0;
+  return values.join(".");
 }
-
-// 发版前人可以动的只有文案：发版说明本身，加上三处最容易过期的版本描述。
-// 这些改动由 release 提交一起带走，不该算「脏树」。
-const RELEASE_PROSE = ["RELEASE_NOTES.md", "README.md", "README.en.md", "docs/guide/install.md"];
 
 export function onlyProseChanged(porcelain) {
-  return porcelain
-    .split("\n")
-    .filter((line) => line.trim())
-    .every((line) => {
-      // porcelain 是「两列状态码 + 空格 + 路径」，按固定列宽取路径最稳。
-      const path = line.slice(3).trim().replace(/^"|"$/g, "");
-      return RELEASE_PROSE.includes(path);
-    });
+  return porcelain.split("\n").filter(line => line.trim()).every(line => RELEASE_PROSE.includes(line.slice(3).trim().replace(/^"|"$/g, "")));
 }
 
-function preflight(version, tag) {
-  const problems = [];
-  const report = (label, detail) => console.log(`  ${label}：${detail}`);
-
-  for (const [label, cwd] of [["扩展仓", ROOT], ["插件仓", PLUGIN_DIR]]) {
-    // worktree 的 .git 是文件不是目录，存在就算通过。
-    if (!existsSync(join(cwd, ".git"))) problems.push(`${label} 找不到 .git：${cwd}`);
-    // 取原始输出：run() 会 trim 掉首行状态码前的空格，一 trim 列宽就错位。
-    const dirty = (spawnSync("git", ["status", "--porcelain"], { cwd, encoding: "utf8" }).stdout || "").trimEnd();
-    // 文案改动放行，由 release 提交一起带走；插件仓没有这个例外。
-    if (dirty && !(cwd === ROOT && onlyProseChanged(dirty))) {
-      problems.push(`${label} 有未提交改动，先提交或还原：\n${dirty}`);
-    }
-    const branch = git(["rev-parse", "--abbrev-ref", "HEAD"], { cwd });
-    if (branch !== "main") problems.push(`${label} 不在 main 上（当前 ${branch}）`);
-    const ahead = git(["rev-list", "--count", `origin/main..HEAD`], { cwd });
-    if (ahead !== "0") problems.push(`${label} 有 ${ahead} 个提交没推，先推或先合`);
-    const proseOnly = dirty && cwd === ROOT && onlyProseChanged(dirty);
-    report(label, dirty ? (proseOnly ? "只有发版文案改动，随 release 提交带走" : "有改动") : `干净，main 与 origin/main 同步`);
-  }
-
-  if (git(["tag", "-l", tag], { quiet: true })) problems.push(`标签 ${tag} 已存在`);
-
-  // 版本三处必须一致：版本号散落会造成「包内自报版本和标签不一致」这类只能靠运气发现的问题。
-  const manifestVersion = JSON.parse(readFileSync(join(ROOT, "manifest.json"), "utf8")).version;
-  const packageVersion = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version;
-  if (manifestVersion !== packageVersion) problems.push(`manifest.json 是 ${manifestVersion}，package.json 是 ${packageVersion}`);
-  // 版本号散落在 manifest / package / 文档三处，漏一处只会在发布页上露出来。交给现成的检查。
-  const syncCheck = spawnSync("node", ["scripts/sync-version.mjs", "--check"], { cwd: ROOT, encoding: "utf8" });
-  if (syncCheck.status !== 0) {
-    const detail = `${syncCheck.stdout || ""}${syncCheck.stderr || ""}`.trim();
-    problems.push(`版本号不一致（manifest / package / 文档）：\n${detail}`);
-  }
-
-  // 发版说明要先写好：工作流直接拿它当 release 正文，空的或旧版本会挂在发布页上。
-  const notesPath = join(ROOT, "RELEASE_NOTES.md");
-  if (!existsSync(notesPath)) problems.push("缺少 RELEASE_NOTES.md");
-  else {
-    const firstLine = readFileSync(notesPath, "utf8").split(/\r?\n/, 1)[0];
-    if (!firstLine.includes(`v${version}`)) problems.push(`RELEASE_NOTES.md 首行没写 v${version}，当前是「${firstLine}」`);
-    report("发版说明", firstLine);
-  }
-  return problems;
-}
-
-function main() {
-  const args = parseArgs(process.argv.slice(2));
-  const currentVersion = JSON.parse(readFileSync(join(ROOT, "manifest.json"), "utf8")).version;
+function release(argv, { root = ROOT, pluginsDir = resolve(root, "..", "plugins") } = {}) {
+  const args = parseArgs(argv);
+  const git = (values, cwd = root, raw = false) => run("git", values, { cwd, quiet: true, raw });
+  const node = values => run(process.execPath, values, { cwd: root });
+  const status = cwd => git(["status", "--porcelain", "--untracked-files=all"], cwd, true).trimEnd();
+  const currentVersion = JSON.parse(readFileSync(join(root, "manifest.json"), "utf8")).version;
   const version = bumpVersion(currentVersion, args.part);
   const tag = `v${version}`;
-
-  console.log(`发版计划：${currentVersion} → ${version}（${args.apply ? "执行" : "预演，不动仓库"}）\n`);
-  const problems = preflight(version, tag);
-  if (problems.length > 0) {
-    console.error("预检没过，先修这些：");
-    for (const line of problems) console.error(`  - ${line}`);
-    process.exit(1);
+  const repos = [["扩展仓", root], ["插件仓", pluginsDir]];
+  const problems = [];
+  console.log(`发版计划：${currentVersion} → ${version}（${args.apply ? "执行" : "预演"}）\n`);
+  for (const [label, cwd] of repos) {
+    if (!existsSync(join(cwd, ".git"))) throw new Error(`${label}找不到 .git：${cwd}`);
+    const dirty = status(cwd);
+    if (dirty && !(cwd === root && onlyProseChanged(dirty))) problems.push(`${label}有未提交改动，请先按主题提交：\n${dirty}`);
+    const branch = git(["rev-parse", "--abbrev-ref", "HEAD"], cwd);
+    if (branch !== "main") problems.push(`${label}不在 main 上（当前 ${branch}）`);
+    // 直接询问远端，不用可能已过期的 origin/main 冒充同步证据。
+    const remoteMain = git(["ls-remote", "--exit-code", "origin", "refs/heads/main"], cwd).split(/\s+/)[0];
+    const head = git(["rev-parse", "HEAD"], cwd);
+    if (head !== remoteMain) problems.push(`${label} HEAD ${head} 与远端 main ${remoteMain} 不同步，请先集成并推送功能提交`);
+    if (git(["tag", "--list", tag], cwd) || git(["ls-remote", "--tags", "origin", `refs/tags/${tag}`, `refs/tags/${tag}^{}`], cwd)) problems.push(`${label}标签 ${tag} 已存在（本地或远端）`);
+    console.log(`  ${label}：${head}；远端 main ${remoteMain}`);
   }
-  console.log("预检通过。\n");
+  const check = spawnSync(process.execPath, ["scripts/sync-version.mjs", "--check"], { cwd: root, encoding: "utf8" });
+  if (check.status !== 0) problems.push(`版本号不一致（manifest / package / 文档）：\n${check.stdout || ""}${check.stderr || ""}`);
+  const notesPath = join(root, "RELEASE_NOTES.md");
+  const firstLine = existsSync(notesPath) ? readFileSync(notesPath, "utf8").split(/\r?\n/, 1)[0] : "";
+  if (!new RegExp(`^# AI Price Analyzer v${version.replaceAll(".", "\\.")}(?:\\s|$)`).test(firstLine)) problems.push(`RELEASE_NOTES.md 首行应为 # AI Price Analyzer ${tag}，当前是「${firstLine}」`);
+  if (problems.length) throw new Error(`预检没过：\n${problems.map(line => `  - ${line}`).join("\n")}`);
 
+  function changedPaths(cwd) {
+    const tracked = git(["diff", "HEAD", "--name-only", "-z"], cwd, true);
+    const untracked = git(["ls-files", "--others", "--exclude-standard", "-z"], cwd, true);
+    return [...new Set((tracked + untracked).split("\0").filter(Boolean))];
+  }
+  function releasePaths(cwd) {
+    const paths = changedPaths(cwd);
+    const unexpected = paths.filter(path => cwd === pluginsDir ? path !== "plugins.json" : !RELEASE_FILES.includes(path) && !path.startsWith("src/site-plugins/providers/") && !path.startsWith("icons/sites/"));
+    if (unexpected.length) throw new Error(`发版生成了预期外改动，停止暂存：${cwd}\n${unexpected.join("\n")}`);
+    return paths;
+  }
+  let extensionCommit;
+  let pluginsCommit;
+  function assertCandidate() {
+    for (const [label, cwd, expected] of [["扩展仓", root, extensionCommit], ["插件仓", pluginsDir, pluginsCommit]]) {
+      if (status(cwd) || git(["rev-parse", "HEAD"], cwd) !== expected) throw new Error(`${label}在验收后发生变化，请重新验证候选再打标签`);
+    }
+  }
   const steps = [
-    ["升版本", () => run("node", ["scripts/sync-version.mjs", args.part])],
-    [
-      "跑闸门（干净签出）",
-      () => {
-        if (args.skipVerify) {
-          console.log("  跳过：--skip-verify。这一版没有经过干净签出验证。");
-          return;
-        }
-        // 升版本已经弄脏工作区，这里的脏文件正是发版自己的改动（第 4 步提交）。
-        // 干净签出验的是 HEAD，升版本只动版本号与产物索引，不影响测试结论。
-        run("node", ["scripts/verify-clean.mjs", "--dirty-ok"]);
+    ["升版本", () => node(["scripts/sync-version.mjs", args.part])],
+    ["重算插件产物", () => node(["scripts/plugin-build.mjs"])],
+    ["提交最终双仓候选", () => {
+      // 两边都先检查，再按明确路径暂存；绝不把意外改动卷进 release 提交。
+      const extensionPaths = releasePaths(root);
+      const pluginPaths = releasePaths(pluginsDir);
+      for (const [cwd, paths, message] of [[pluginsDir, pluginPaths, `chore(store): plugins.json 同步扩展 ${version}`], [root, extensionPaths, `release: ${tag}`]]) {
+        if (!paths.length) continue;
+        git(["add", "--", ...paths], cwd);
+        run("git", ["commit", "-m", message], { cwd });
       }
-    ],
-    ["重算插件产物", () => run("node", ["scripts/plugin-build.mjs"])],
-    ["提交扩展仓", () => {
-      git(["add", "-A"]);
-      run("git", ["commit", "-m", `release: ${tag}`]);
+      extensionCommit = git(["rev-parse", "HEAD"]);
+      pluginsCommit = git(["rev-parse", "HEAD"], pluginsDir);
     }],
-    ["提交插件仓索引", () => {
-      const changed = git(["status", "--porcelain"], { cwd: PLUGIN_DIR });
-      if (!changed) {
-        console.log("  插件索引没有变化，跳过提交");
-        return;
-      }
-      git(["add", "-A"], { cwd: PLUGIN_DIR });
-      run("git", ["commit", "-m", `chore(store): plugins.json 同步扩展 ${version}`], { cwd: PLUGIN_DIR });
+    ["验最终双仓提交（干净签出）", () => {
+      node(["scripts/verify-clean.mjs", `--extension-ref=${extensionCommit}`, `--plugins-ref=${pluginsCommit}`]);
+      assertCandidate();
     }],
-    // Release 工作流要在插件仓签同一个标签（Check out plugin sources），两边都得打。
-    ["打插件仓标签", () => run("git", ["tag", "-a", tag, "-m", tag], { cwd: PLUGIN_DIR })],
-    ["打标签", () => run("git", ["tag", "-a", tag, "-m", tag])]
-    // 推送单独一组：本地提交和打标签都可回退，推上去就对外了，两件事不该一个开关。
+    ["打双仓同名标签", () => {
+      assertCandidate();
+      // 再查一次标签，避免长时间验收期间远端已使用同一版本。
+      for (const [label, cwd] of repos) if (git(["tag", "--list", tag], cwd) || git(["ls-remote", "--tags", "origin", `refs/tags/${tag}`], cwd)) throw new Error(`${label}标签 ${tag} 已存在，请使用后续版本`);
+      run("git", ["tag", "-a", tag, pluginsCommit, "-m", tag], { cwd: pluginsDir });
+      run("git", ["tag", "-a", tag, extensionCommit, "-m", tag], { cwd: root });
+    }]
   ];
-  if (args.push) {
-    steps.push(
-      // 插件仓先推：扩展先到时 CI 会看到扩展新版本配旧索引，判漂移失败。
-      ["推插件仓", () => run("git", ["push", "origin", "main"], { cwd: PLUGIN_DIR })],
-      ["推插件仓标签", () => run("git", ["push", "origin", tag], { cwd: PLUGIN_DIR })],
-      ["推扩展仓", () => run("git", ["push", "origin", "main"])],
-      ["推标签（触发 Release 工作流）", () => run("git", ["push", "origin", tag])]
-    );
-  }
-
+  if (args.push) steps.push(
+    ["推插件仓及标签", () => run("git", ["push", "--atomic", "origin", `${pluginsCommit}:refs/heads/main`, `refs/tags/${tag}`], { cwd: pluginsDir })],
+    ["推扩展仓及标签", () => run("git", ["push", "--atomic", "origin", `${extensionCommit}:refs/heads/main`, `refs/tags/${tag}`], { cwd: root })]
+  );
   if (!args.apply) {
-    console.log("将按这个顺序执行：");
-    for (const [label] of steps) console.log(`  ${label}`);
-    console.log("\n确认发版说明已经写好、预检结论认账，再跑：node scripts/release.mjs " + args.part + " --apply");
+    console.log(`\n预检通过，将按顺序执行：\n${steps.map(([label]) => `  ${label}`).join("\n")}\n\n本地执行：node scripts/release.mjs ${args.part} --apply`);
     return;
   }
-
   for (const [label, action] of steps) {
     console.log(`\n▶ ${label}`);
     action();
   }
-
-  if (args.push) {
-    console.log(`\n完成。接下来看发布流水线：`);
-    console.log(`  gh run watch --repo napstablook666/ai-price-analyzer`);
-    console.log(`  gh release view ${tag}`);
-  } else {
-    console.log(`\n本地已备好 ${tag}，还没推。核对无误后：`);
-    console.log(`  git -C ../plugins push origin main && git push origin main ${tag}`);
-  }
+  if (args.push) console.log(`\n${tag} 已推送，接续核对 Release 工作流、下载产物与文档部署。`);
+  else console.log(`\n本地已备好 ${tag}，核对后按序推送：\n  git -C ../plugins push --atomic origin main refs/tags/${tag}\n  git push --atomic origin main refs/tags/${tag}`);
 }
 
-// 被测试 import 时不要直接跑发版。
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { release(process.argv.slice(2)); }
+  catch (error) { console.error(error.message); process.exitCode = 1; }
+}

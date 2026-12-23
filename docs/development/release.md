@@ -48,14 +48,35 @@ on:
 
 Release 正文取 `RELEASE_NOTES.md`，并自动生成变更列表。
 
-## 手工发布步骤
+## 本地发布入口
 
-1. 用 `npm run version:patch`、`version:minor` 或 `version:major` 升版本，更新锁文件、安装文档和 `RELEASE_NOTES.md`。
-2. 运行 `npm run plugins:build`。在扩展仓提交版本、文档和内置目录快照，在插件仓提交 `plugins.json`。
-3. 执行 `npm run verify`、`npm run verify:clean` 和 `npm run docs:build`。
-4. 给插件仓的发版提交打 `vX.Y.Z` 标签，先推送插件仓的 `main` 和标签。普通 CI 读取插件仓的 `main`，Release 读取插件仓的同名标签。
-5. 推送扩展仓的 `main`，再给扩展仓的发版提交打 `vX.Y.Z` 标签并推送，触发 Release。
-6. 等 Release 工作流成功，确认五个附件齐全，核对 ZIP 校验值及包内扩展版本。
+功能与修复按主题提交，集成并推送双仓 `main` 后，写好新版本的 `RELEASE_NOTES.md`，先预演：
+
+```bash
+node scripts/release.mjs minor
+```
+
+预检确认两仓 HEAD 分别与实时远端 `main` 相同、两仓本地和远端标签未占用、版本字段一致、发版说明首行对应新版本。代码与插件源码须已提交；扩展仅放行发版文案改动。
+
+以下入口二选一；第一条执行完后要推送现有标签，不再运行第二条升版本：
+
+```bash
+node scripts/release.mjs minor --apply          # 只做本地准备
+node scripts/release.mjs minor --apply --push   # 本地准备完成后直接推送
+```
+
+脚本按顺序同步版本、重算插件产物，按明确发布路径提交插件索引与扩展候选，然后把最终两个 commit 传给 `verify-clean.mjs`。验收在两个隔离签出上运行完整 `npm run verify`，不会混用活插件目录。通过后才给两个已验 commit 打同名标签；带 `--push` 时先原子推插件仓的 `main` 与标签，再推扩展仓的 `main` 与标签。
+
+正式发布没有 `--skip-verify` 入口。验收失败保留本地候选提交，停止创建标签与推送。日常 `npm run verify:clean -- --dirty-ok` 只验提交，不能用它验收未提交内容；输出会列出排除的改动与两个被验 commit。
+
+仅做本地准备时，复核本地候选和远端状态后，按脚本提示推送：
+
+```bash
+git -C ../plugins push --atomic origin main refs/tags/vX.Y.Z
+git push --atomic origin main refs/tags/vX.Y.Z
+```
+
+普通 CI 读取插件仓 `main`，Release 读取同名标签。确认 Release 工作流成功后，实际下载五个附件，用 `scripts/verify-artifact.mjs` 复验包内版本、必需文件、摘要和签名；同时检查文档工作流与实际部署页面。
 
 ## 用户侧升级
 
