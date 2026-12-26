@@ -7,6 +7,8 @@ export const DASHBOARD_HTML_IDS = [
   "auth-status-results",
   "auth-status-summary",
   "back-to-top",
+  "budget",
+  "budget-open",
   "cancel-refresh-preflight",
   "cheapest-group-only",
   "close-refresh-progress",

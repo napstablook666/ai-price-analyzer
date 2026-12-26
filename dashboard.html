@@ -37,6 +37,7 @@
         </details>
         <button class="button button-primary" id="refresh-all" type="button"><span data-icon="refresh-cw" class="icon"></span><span>刷新全部</span></button>
       </div>
+      <button type="button" class="button button-quiet paid-only-control" id="budget-open">账单试算</button>
       <button class="button button-quiet" id="collapse-toggle" type="button" title="折叠全部卡片" aria-label="折叠全部卡片"><span data-icon="chevrons-up-down" class="icon"></span><span data-collapse-label>折叠全部</span></button>
       <button class="button button-quiet" id="open-settings" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="站点与设置" title="站点与设置"><span data-icon="settings-2" class="icon"></span><span>设置</span></button>
       <button class="theme-toggle" id="theme-toggle" type="button" data-theme-toggle aria-label="切换到夜晚主题" title="切换到夜晚"><span data-icon="moon" class="icon theme-icon-moon"></span><span data-icon="sun" class="icon theme-icon-sun"></span></button>
@@ -129,6 +130,19 @@
     </section>
     </div>
   </main>
+  <dialog id="budget" aria-labelledby="budget-title">
+    <form method="dialog"><h2 id="budget-title">账单试算</h2><button class="button button-quiet">关闭</button></form>
+    <p>只在本机按当前报价计算。先选模型，再添加可用的站点与分组；同模型使用同一份用量。</p>
+    <div class="budget-fields">
+      <label>模型<select data-model></select></label><label>站点与分组<select data-offer></select></label>
+      <button class="button button-quiet" type="button" data-add>加入试算</button>
+    </div>
+    <div data-workloads></div><div data-accounts></div>
+    <div class="budget-fields"><label>双站一次性迁移费（元）<input type="number" min="0" step="any" name="migration" value="0"></label><button class="button button-primary" type="button" data-calculate>计算费用</button></div>
+    <div class="budget-fields"><button type="button" class="button button-quiet" data-watch>关注所选报价</button><button type="button" class="button button-quiet" data-forget>取消全部关注</button></div>
+    <p data-alert role="status"></p>
+    <div role="status" data-results></div>
+  </dialog>
 <div class="settings-layer" id="settings-layer" hidden>
     <div class="settings-scrim" data-close-settings></div>
     <aside class="settings-sheet" role="dialog" aria-modal="true" aria-labelledby="settings-sheet-title">

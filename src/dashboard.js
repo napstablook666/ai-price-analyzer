@@ -1,6 +1,7 @@
 import { buildStationIndexes, flattenComparisonRows, mixLabel } from "./core/pricing.js";
 import { dashboardPriceLines, formatSourcePrice, priceEntryTone } from "./dashboard-pricing.js";
 import { callService, escapeHtml, formatMoney, formatRefreshSummary, hydrateIcons, icon, onRefreshProgress, toast } from "./shared/ui.js";
+import { createBudget } from './budget-view.js';
 import { buildMonthlyCostRankings, createDashboardIndex, createDashboardRowsCache, deltaTone, emptyStateCopy, matchesModelQueries, monthlyCostBarWidth, monthlyCostRankingFor, modeSwitchFilters, paginateRows, parsePageInput, debounce, pendingSitePlugins, rowBandClasses } from "./dashboard-index.js";
 import { initCardCollapse } from "./shared/collapse.js";
 import { initTopMenu } from "./shared/menu.js";
@@ -1222,6 +1223,7 @@ function renderRefreshPreflight(preflight = state.refreshPreflight) {
   cancel.disabled = !preflight || state.preflightLoading || state.refreshInProgress;
 }
 
+const budget = createBudget($('#budget'), $('#budget-open'));
 function renderAuthStatus() {
   const rows = Array.isArray(state.data?.authStatus) ? state.data.authStatus : [];
   const panel = $("#auth-status-panel");
@@ -1244,7 +1246,8 @@ function render(data, { preservePage = false } = {}) {
   const allComparisons = data.comparisons || [];
   state.comparisons = data.comparisons || [];
   state.rows = flattenComparisonRows(state.comparisons);
-  state.stationIndexes = new Map(buildStationIndexes(state.comparisons).map(item => [item.stationId, item]));
+  budget.update(state.rows, data);
+  state.stationIndexes = new Map((data.stationIndexes ?? buildStationIndexes(state.comparisons)).map(item => [item.stationId, item]));
   sanitizeFiltersForRows(state.rows);
   const index = createDashboardIndex(state.rows, data.stations || []);
   state.searchTextByRow = index.searchTextByRow;
