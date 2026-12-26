@@ -4,6 +4,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { paginateRows } from "../src/dashboard-index.js";
 import { escapeHtml, icon } from "../src/shared/ui.js";
+import { authStatusLabel } from "../src/shared/auth-view.js";
+import { groupBy } from "../src/shared/group-by.js";
 
 const source = readFileSync(new URL("../src/options.js", import.meta.url), "utf8");
 
@@ -57,6 +59,30 @@ function registryHarness(count = 45) {
   const rows = () => [...node("#plugin-registry-list").innerHTML.matchAll(/data-registry-row="([^"]+)"/g)].map(match => match[1]);
   return { state, entries, node, fire, rows, render: context.renderPluginRegistry };
 }
+
+test("installed filters retain both purposes for one station without mixing in another station", () => {
+  const state = {
+    stations: [{ id: "a", pluginId: "one" }, { id: "b", pluginId: "one" }],
+    authStatus: [
+      { stationId: "a", authScope: "price", login: { key: "verified", label: "已验证" } },
+      { stationId: "b", authScope: "price", login: { key: "error", label: "请求失败" } },
+      { stationId: "a", authScope: "recharge", login: { key: "login", label: "需登录" } }
+    ]
+  };
+  const status = { value: "login" };
+  const context = { state, authStatusLabel, groupBy, $: selector => selector === "#installed-status" ? status : { value: "" } };
+  runInNewContext(source.slice(source.indexOf("function installedQuery("), source.indexOf("const installedNodes")), context);
+  const filtered = () => context.matchedInstalledPlugins([{ id: "one" }], []).entries;
+  for (const key of ["login", "verified"]) {
+    status.value = key;
+    const entries = filtered();
+    assert.equal(entries.length, 1);
+    assert.deepEqual(Array.from(entries[0].stations, station => station.id), ["a"]);
+    assert.equal(entries[0].plugin.statusText, "报价已验证 / 充值需登录");
+  }
+  status.value = "error";
+  assert.deepEqual(Array.from(filtered()[0].stations, station => station.id), ["b"]);
+});
 
 test("repository renders only the current page, clamps boundaries, and hides an empty pager", () => {
   const h = registryHarness(1003);

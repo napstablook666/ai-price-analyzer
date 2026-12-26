@@ -14,6 +14,7 @@ import { applyUpdate, isExtensionDirectory, restoreBackup } from "./core/self-up
 import { OPTIONS_HTML_IDS } from "./dom-contract.js";
 import { assertDomContract, makeQuery } from "./core/dom-guard.js";
 import { authConnectionMarkup, authStatusLabel } from "./shared/auth-view.js";
+import { groupBy } from "./shared/group-by.js";
 
 const state = { authStatus: [], stations: [], sitePlugins: [], settings: null, references: {}, rechargeOffers: {}, pluginWorkspace: null, stationSourceTabIds: new Map(), configStationId: null, pendingStation: null, previewRequestId: 0, registryFilter: "all", registryPage: 0, registryPageSize: 20, registrySelected: new Set(), registryAnchorId: "", expandedRegistryId: "", installedOrder: [], installedSelectable: new Set(), installedSelected: new Set(), installedAnchorId: "", registryOrder: [], expandedInstalledId: "", assistantFilter: "all", assistantPage: 0, assistantPageSize: 20, update: null };
 // 页面一打开就核契约：缺的节点一次列全，不再等到切到某个视图才在别处炸。
@@ -286,7 +287,7 @@ function stationSearchText(station) {
 function matchedInstalledPlugins(plugins, orphans) {
   const query = installedQuery();
   const status = $("#installed-status").value;
-  const byStation = Map.groupBy(state.authStatus, row => row.stationId);
+  const byStation = groupBy(state.authStatus, row => row.stationId);
   function matches(station) {
     if (status === 'all') return true;
     if (['enabled', 'disabled'].includes(status)) return (station.enabled !== false) === (status === 'enabled');

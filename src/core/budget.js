@@ -1,6 +1,7 @@
 import { MIX_KEYS, promptLength, tierUpperBound, getProxyPriceQuote, workloadCost, resolveRechargeTier } from './pricing.js';
 import { rechargePaymentRate, representativeRechargePayment } from '../shared/recharge-payments.js';
 import { effectiveRecharge } from './recharge.js';
+import { groupBy } from '../shared/group-by.js';
 
 const nonnegative = n => Number.isFinite(n) && n >= 0;
 
@@ -81,7 +82,7 @@ export function settleAccount(quote, { balance, minimum } = {}) {
 
 // Enumerate assignments, not independent minima: adding a model can change the whole account's discount.
 export function comparePlans(quotes, inputs, migration = 0) {
-  const options = Map.groupBy(quotes, q => q.row.canonicalModel);
+  const options = groupBy(quotes, q => q.row.canonicalModel);
   const groups = [...options.values()];
   if (groups.length > 12 || groups.reduce((n,g) => n * g.length, 1) > 5000) throw Error('组合过多，请缩小到 12 个模型、5,000 种分配以内');
   const best = [null, null, null];
