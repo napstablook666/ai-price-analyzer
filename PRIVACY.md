@@ -7,14 +7,15 @@ This document describes the data handling of the AI Price Analyzer Chromium exte
 - Model names and pricing fields exposed by a configured station page or endpoint.
 - Data returned by a configured same-origin or cross-origin pricing endpoint when the station permits it.
 - Public OpenRouter model metadata from `https://openrouter.ai/api/v1/models`.
-- Public exchange-rate data from `https://www.boc.cn/sourcedb/whpj/` when the request succeeds.
-- The current browser page, cookies, or configured station credential only when the user selects a page-based collection or an optional station workflow that needs it.
+- Public USD/CNY rates from ExchangeRate-API (`open.er-api.com`) or, if unavailable, Frankfurter (`api.frankfurter.dev`).
+- Station data, including optional top-up offers, using the browser session or configured credentials when the station requires authentication.
 
 ## What the extension stores
 
 - Station configuration and collection settings in extension local storage.
 - Collected pricing snapshots and comparison state in IndexedDB.
 - Optional station credentials in the browser extension storage area selected by the extension.
+- The original prices and collection details of offers you choose to watch, in local storage. Pasted per-request usage for bill estimates is not saved.
 - Cached public reference data and matching preferences.
 
 The project does not operate a server-side account or analytics service. Collected data and credentials are not uploaded to an AI Price Analyzer server.
@@ -32,7 +33,9 @@ Before opening an issue or pull request, replace private response values with a 
 
 ## Network permissions
 
-The extension declares broad page access because station URLs and page-bridge collection are user-configured. The extension may contact the configured station, OpenRouter, and the Bank of China public exchange-rate page. A station may have its own privacy policy and terms; review those policies before using it.
+The content and page bridge scripts match `<all_urls>` and run at document start where the browser permits them, including on pages outside the configured station list. The page bridge can observe fetch and XHR responses and temporarily hold matching pricing data in page memory. The extension requests station data according to the station configuration.
+
+Other requests include public reference and exchange-rate lookups, GitHub plugin and update checks, and usage sync with the local magpie gateway. If you enable AI-assisted matching, model names and candidate information are sent to the model service you configure. Review the privacy policies of the services you use.
 
 ## Station check-in
 

@@ -11,7 +11,7 @@
 | Node.js | 仅开发与测试需要，Node 20 及以上 |
 | 权限 | `storage`、`scripting`、`tabs`、`alarms`、`cookies`、`declarativeNetRequest`，主机权限 `<all_urls>` |
 
-`<all_urls>` 是故意的：站点域名由插件目录决定，加站不需要重新申请权限。扩展只在你添加过的站点上注入页面脚本，其余页面不读内容。
+站点地址可以自行添加，因此扩展申请 `<all_urls>` 主机权限。浏览器会在允许的匹配页面启动内容脚本和页面桥接脚本，加载范围不限于已添加的站点。站点采集按配置发起，详见[隐私与安全](../security)。
 
 ## 从 Release 安装
 
@@ -47,11 +47,11 @@ npm run plugins:build
 - 也可以下载新包覆盖原目录，再到 `chrome://extensions` 或 `edge://extensions` 重新加载扩展。源码安装使用 `git pull` 后重新加载，改过插件源码的先运行 `npm run plugins:build`。
 - 设置页「关于 → 版本与更新」可查看当前版本和最近一次检查结果，默认每 6 小时检查一次。
 
-扩展版本、插件生成物、`package.json` 三处版本号要保持一致，`npm run version:check` 会校验。
+开发时用 `npm run version:check` 核对 `manifest.json`、`package.json` 和本页的版本，用 `npm run plugins:check` 检查插件生成物。
 
 ## 卸载与数据残留
 
-卸载扩展会清掉 `chrome.storage` 里的设置、站点和快照，重新安装后要重新加站、重填凭据。
+卸载扩展会清除浏览器为它保存的本地数据，包括配置、凭据和 IndexedDB 中的采集快照。重装前建议先导出配置；凭据需要重新填写或登录。
 
 ## 常见加载失败
 

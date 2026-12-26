@@ -96,7 +96,7 @@ cd ai-price-analyzer
 
 设置、采集快照和判定结果保存在浏览器本地，本项目不运行服务端账户或分析服务。需要登录的站点会按对应适配规则使用浏览器会话或你配置的凭据。
 
-- 价格来自你添加的站点页面或接口；公开参考价和汇率来自 [OpenRouter](https://openrouter.ai/api/v1/models) 与[中国银行](https://www.boc.cn/sourcedb/whpj/)。
+- 价格来自你添加的站点页面或接口；公开参考价来自 [OpenRouter](https://openrouter.ai/api/v1/models)，自动汇率来自 [ExchangeRate-API](https://www.exchangerate-api.com/)，失败时改用 [Frankfurter](https://frankfurter.dev/)。
 - 默认会尝试读取本机 magpie 网关的用量汇总，可在设置中关闭同步。AI 辅助识别启用后，会向你配置的模型服务发送待识别名称和候选信息。
 - 插件索引和版本更新使用项目的 GitHub 资源。站点与模型服务密钥保存在本机，不包含在配置导出中。
 - 扩展声明 `storage`、`scripting`、`tabs`、`alarms`、`cookies`、`declarativeNetRequest` 及 `<all_urls>` 主机权限，以适配用户添加的不同站点。页面采集按已配置站点运行。

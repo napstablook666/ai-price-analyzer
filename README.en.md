@@ -96,7 +96,7 @@ When migrating from a version before 0.9.0, the extension ID change may prevent 
 
 Settings, collected snapshots, and matching results stay in browser storage. This project does not operate a server-side account or analytics service. Stations that need authentication use the browser session or credentials you configured, according to their adapter.
 
-- Prices come from your configured stations. Public reference prices and exchange rates come from [OpenRouter](https://openrouter.ai/api/v1/models) and the [Bank of China](https://www.boc.cn/sourcedb/whpj/).
+- Prices come from your configured stations. Public reference prices come from [OpenRouter](https://openrouter.ai/api/v1/models). Automatic exchange rates use [ExchangeRate-API](https://www.exchangerate-api.com/) with [Frankfurter](https://frankfurter.dev/) as a fallback.
 - By default, the extension attempts to read usage summaries from a local magpie gateway. You can turn off syncing in settings. When enabled, assisted matching sends model names and candidate information to the model service you configure.
 - Plugin indexes and update resources use the project's GitHub resources. Station and model service keys are stored locally and excluded from configuration exports.
 - The extension declares `storage`, `scripting`, `tabs`, `alarms`, `cookies`, `declarativeNetRequest`, and `<all_urls>` host permission to support stations added by the user. Page collection operates on configured stations.
