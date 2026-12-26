@@ -1,5 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { SITE_PLUGIN_CATALOG } from "../src/site-plugins/catalog.js";
 import {
   auditEntry,
   directEntries,
@@ -53,15 +57,32 @@ function fetchFor(entry) {
   return async () => entry.response;
 }
 
-test("inventory uses 104/90/14/89 and excludes public-pricing", () => {
-  const result = inventory();
-  assert.equal(result.manifests, 104);
-  assert.equal(result.direct, 90);
-  assert.equal(result.page, 14);
-  assert.equal(result.directSitePlugins, 89);
-  assert.deepEqual(result.excludedGeneric, ["public-pricing"]);
-  assert.equal(directEntries().some(entry => entry.mode === "page"), false);
-  assert.equal(directEntries().some(entry => entry.id === "public-pricing"), false);
+test("inventory and addable direct stations match plugin manifests by ID and mode", () => {
+  const dir = path.resolve(process.env.PLUGIN_DIR || fileURLToPath(new URL("../../plugins/", import.meta.url)));
+  const manifests = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name === "node_modules") continue;
+    const file = path.join(dir, entry.name, "manifest.json");
+    if (!existsSync(file)) continue;
+    const manifest = JSON.parse(readFileSync(file, "utf8"));
+    assert.equal(manifest.id, entry.name);
+    assert.ok(["direct", "page"].includes(manifest.mode), manifest.id);
+    manifests.push(manifest);
+  }
+  const ids = entries => entries.map(entry => entry.id).sort();
+  const metadata = entries => entries.map(({ id, mode, addable }) => [id, mode, addable !== false])
+    .sort(([a], [b]) => a.localeCompare(b));
+  assert.deepEqual(metadata(SITE_PLUGIN_CATALOG), metadata(manifests));
+  const direct = manifests.filter(entry => entry.mode === "direct");
+  const addable = direct.filter(entry => entry.addable !== false);
+  const excluded = ids(direct.filter(entry => entry.addable === false));
+  assert.ok(excluded.includes("public-pricing"));
+  assert.deepEqual(ids(directEntries()), ids(addable));
+  assert.deepEqual(inventory(), {
+    manifests: manifests.length, manifestIds: ids(manifests),
+    direct: direct.length, page: manifests.length - direct.length,
+    directSitePlugins: addable.length, excludedGeneric: excluded
+  });
 });
 
 test("audit reports raw/priced models, rows, currency and token/request/image/video modes", async () => {

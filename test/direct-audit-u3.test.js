@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { directEntries } from "../scripts/direct-audit.mjs";
-import { auditRechargeEntry } from "../scripts/direct-recharge-audit.mjs";
+import { auditDirectRecharge } from "../scripts/direct-recharge-audit.mjs";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const reportPath = path.join(ROOT, "..", ".omt3", "evidence", "direct-recharge-audit.json");
 // 审计报告是 npm run audit:recharge 产出的时点产物，不进仓库；缺失时跳过这些断言，
@@ -21,7 +21,19 @@ function loadReport(t) {
 test("U3 does not change plugin pricing without confirmed evidence", t => {
   const report = loadReport(t);
   if (!report) return;
-  assert.equal(report.total, 89);
+  // 时点报告只与生成时的清单核对，新增或下线插件不改变历史覆盖范围。
+  const { inventory, results } = report;
+  assert.equal(report.total, results.length);
+  assert.equal(report.total, inventory.directSitePlugins);
+  assert.equal(report.total + inventory.excludedGeneric.length, inventory.direct);
+  assert.equal(inventory.direct + inventory.page, inventory.manifests);
+  const manifestIds = new Set(inventory.manifestIds);
+  assert.equal(manifestIds.size, inventory.manifests);
+  assert.equal(new Set(results.map(result => result.id)).size, report.total);
+  for (const { id } of results) {
+    assert.ok(manifestIds.has(id), id);
+    assert.ok(!inventory.excludedGeneric.includes(id), id);
+  }
   assert.equal(report.confirmed, 0);
   assert.equal(report.states.fail, 0);
   assert.deepEqual(
@@ -53,10 +65,7 @@ test("audit report contains no credentials or payment secrets", t => {
 
 
 test("every addable direct station gets its own recharge result without an online report", async () => {
-  // 上面几条断言读的是 audit:recharge 的落盘报告，干净签出里没有那个文件就会跳过。
-  // 这里不碰磁盘：直接按 directEntries() 驱动一次离线审计，保证覆盖与独立性在任何环境都成立。
   const entries = directEntries();
-  assert.equal(entries.length, 89);
   assert.equal(entries.some(entry => entry.id === "public-pricing"), false);
 
   const shared = entries.filter(entry => ["dddai", "liuguang", "soleapi"].includes(entry.id));
@@ -69,11 +78,11 @@ test("every addable direct station gets its own recharge result without an onlin
     headers: { get: () => "application/json" },
     json: async () => ({ data: null })
   });
-  const results = await Promise.all(shared.map(entry => auditRechargeEntry(entry, { fetchImpl })));
-
-  assert.deepEqual(results.map(result => result.id).sort(), ["dddai", "liuguang", "soleapi"]);
-  for (const result of results) {
-    const entry = shared.find(item => item.id === result.id);
+  const results = await auditDirectRecharge({ fetchImpl });
+  assert.deepEqual(results.map(result => result.id).sort(), entries.map(entry => entry.id).sort());
+  assert.equal(new Set(results.map(result => result.id)).size, entries.length);
+  for (const entry of shared) {
+    const result = results.find(item => item.id === entry.id);
     assert.equal(result.host, entry.host);
     assert.ok(result.requests.length > 0, result.id);
     for (const request of result.requests) {
