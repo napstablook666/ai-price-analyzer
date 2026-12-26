@@ -138,7 +138,6 @@ let activeKey = anchors[0].dataset.navAnchor;
 
 const PLUGIN_SOURCE_LABELS = { bundled: "随扩展", registry: "仓库安装", local: "本地插件" };
 const PLUGIN_SOURCE_ORDER = ["registry", "local"];
-const PLUGIN_GROUP_TITLES = { registry: "仓库安装", local: "本地插件" };
 
 function pluginSourceKey(plugin) {
   const source = String(plugin?.source || "registry");
@@ -194,7 +193,7 @@ function pluginAuthDetails(plugin) {
 
 function stationAuthConnections(station) {
   const rows = state.authStatus.filter(row => row.stationId === station.id);
-  if (!rows.length) return `<p class="station-auth-public">公开读取，无需连接账号</p>`;
+  if (!rows.length) return `<p class="station-auth-public">${state.sitePlugins.find(p => p.id === station.pluginId)?.authCapabilities?.price?.kind === "public" ? "价格公开" : "登录需求待确认"}</p>`;
   return rows.map(row => `<details class="station-auth auth-${escapeHtml(row.connectionState || "unknown")}" data-auth-station="${escapeHtml(row.stationId)}" data-auth-scope="${escapeHtml(row.authScope)}"><summary><span>${row.authScope === "recharge" ? "充值方案连接" : "账号连接"}</span><span class="auth-status-label">${escapeHtml(authStatusLabel(row))}</span></summary><div class="station-auth-body">${authConnectionMarkup(row)}</div></details>`).join("");
 }
 
@@ -204,7 +203,7 @@ function pluginRow(plugin, actions = "", { stations, selectable = false } = {}) 
   const source = pluginSourceKey(plugin);
   const count = Number(plugin.stationCount) || 0;
   const expanded = state.expandedInstalledId === String(plugin.id);
-  const badges = [pluginSourceBadge(plugin), `<span class="station-badge">已安装</span>`, pluginAuthBadges(plugin), plugin.addable ? "" : `<span class="station-badge">按地址添加</span>`].join("");
+  const badges = stations === false ? pluginAuthBadges(plugin) : `${pluginSourceBadge(plugin)}<span class="station-badge">${escapeHtml(plugin.statusText)}</span>`;
   const meta = [plugin.version ? `v${escapeHtml(plugin.version)}` : "", count ? `${count} 个站点` : "未添加站点"].filter(Boolean).join(" · ");
   const hosts = (plugin.hosts?.length ? plugin.hosts : [plugin.host]).filter(Boolean);
   return `<section class="plugin-entry${expanded ? " is-expanded" : ""}">
@@ -214,13 +213,13 @@ function pluginRow(plugin, actions = "", { stations, selectable = false } = {}) 
       <button class="plugin-row-toggle" type="button" data-plugin-toggle="${escapeHtml(plugin.id)}" aria-expanded="${expanded}" title="${escapeHtml(plugin.description || plugin.name || plugin.id)}">
         <span class="plugin-row-main">
           <span class="plugin-row-line1"><span class="plugin-row-name">${escapeHtml(plugin.name || plugin.id)}</span>${badges}</span>
-          <span class="plugin-row-line2"><span class="plugin-row-host">${escapeHtml(hosts.join(" / "))}</span><span class="plugin-row-meta">${meta}</span></span>
+          <span class="plugin-row-line2"><span class="plugin-row-host">${escapeHtml(hosts.join(" / "))}</span><span class="plugin-row-meta">${meta} · ${escapeHtml(plugin.quoteTime || '')}</span></span>
         </span>
       </button>
       <div class="plugin-row-actions">${actions}</div>
       ${icon("chevron-right", { className: "icon plugin-row-caret" })}
     </div>
-    ${expanded ? pluginDetailBlocks({
+    ${expanded ? `<aside class="installed-detail"><strong>${escapeHtml(plugin.name || plugin.id)}</strong>${stations === false ? '' : pluginStations(plugin, stations)}${pluginDetailBlocks({
       description: plugin.description,
       rows: [
         ["插件 id", plugin.id],
@@ -231,15 +230,14 @@ function pluginRow(plugin, actions = "", { stations, selectable = false } = {}) 
         ["站点数", count ? `${count} 个` : "未添加站点"]
       ],
       note: pluginAuthDetails(plugin)
-    }) : ""}
-    ${stations === false ? "" : pluginStations(plugin, Array.isArray(stations) ? stations : null)}
+    })}</aside>` : ""}
   </section>`;
 }
 
 function pluginInstalledActions(plugin) {
   const parts = [];
   const count = Number(plugin.stationCount) || 0;
-  if (count && pluginNeedsConnection(plugin)) parts.push(`<button class="button button-quiet button-small" data-plugin-connect="${escapeHtml(plugin.id)}" type="button">连接账号</button>`);
+  if (count && pluginNeedsConnection(plugin)) parts.push(`<button class="button button-quiet button-small" data-plugin-connect="${escapeHtml(plugin.id)}" type="button">登录与检查</button>`);
   if (plugin.addable && !plugin.added) parts.push(`<button class="button button-quiet button-small" data-plugin-add="${escapeHtml(plugin.id)}" type="button">添加站点</button>`);
   // addable:false 的插件装好不会自己长出站点（吉吉、SoleAPI 这类要在地址里带 token），给个入口直接把添加站点打开。
   if (plugin.addable === false && !count && plugin.host) parts.push(`<button class="button button-quiet button-small" data-plugin-address="${escapeHtml(plugin.id)}" data-plugin-host="${escapeHtml(plugin.host)}" type="button" title="按站点地址添加">按地址添加</button>`);
@@ -287,7 +285,15 @@ function stationSearchText(station) {
 // 已安装列表搜索：插件自身命中就保留它全部站点，只有站点命中就只留命中那几个站点。
 function matchedInstalledPlugins(plugins, orphans) {
   const query = installedQuery();
-  if (!query) return { entries: plugins.map(plugin => ({ plugin, stations: null })), orphans };
+  const status = $("#installed-status").value;
+  const byStation = Map.groupBy(state.authStatus, row => row.stationId);
+  function matches(station) {
+    if (status === 'all') return true;
+    if (['enabled', 'disabled'].includes(status)) return (station.enabled !== false) === (status === 'enabled');
+    if (status === 'error' && quoteTimes.get(station.id)?.status === 'error') return true;
+    const rows = byStation.get(station.id) || [];
+    return rows.some(row => (row.login?.key || 'unknown') === status || (status === 'login' && row.login?.key === 'unknown' && row.capability !== 'manual-token'));
+  }
   const stationsOfPlugin = new Map();
   for (const station of state.stations || []) {
     if (!station.pluginId) continue;
@@ -296,51 +302,93 @@ function matchedInstalledPlugins(plugins, orphans) {
   }
   const entries = [];
   for (const plugin of plugins) {
-    if (pluginSearchText(plugin).includes(query)) {
-      entries.push({ plugin, stations: null });
-      continue;
+    const hits = pluginSearchText(plugin).includes(query);
+    const all = stationsOfPlugin.get(plugin.id) || [];
+    const stations = all.filter(station => matches(station) && (hits || stationSearchText(station).includes(query)));
+    if (!stations.length && !(hits && !all.length && status === 'all')) continue;
+    const labels = new Set();
+    const caps = plugin.authCapabilities;
+    if (caps?.price?.kind === 'public') labels.add('价格公开');
+    for (const station of stations) {
+      for (const row of byStation.get(station.id) || []) {
+        const scope = row.authScope === 'recharge' ? '充值' : '报价';
+        labels.add(`${scope}${row.login?.key === 'unknown' && row.capability !== 'manual-token' ? '需登录 · ' : ''}${authStatusLabel(row)}`);
+      }
     }
-    const stations = (stationsOfPlugin.get(plugin.id) || []).filter(station => stationSearchText(station).includes(query));
-    if (stations.length) entries.push({ plugin, stations });
+    if (!labels.size) labels.add(pluginNeedsConnection(plugin) ? '需登录 · 未检查' : '登录需求待确认');
+    if (caps?.recharge && caps.recharge.kind !== 'public' && labels.size === 1 && labels.has('价格公开')) labels.add('充值需登录');
+    const quotes = stations.map(s => quoteTimes.get(s.id)).filter(Boolean);
+    const failed = quotes.some(q => q.status === 'error');
+    const at = Math.max(0, ...quotes.map(q => q.status === 'error' ? q.lastSuccessAt || 0 : q.collectedAt || 0));
+    const quoteTime = `${failed ? '采集失败 · ' : ''}${at ? '最近报价 ' + formatPluginTime(at) : '暂无报价'}`;
+    entries.push({ plugin: { ...plugin, stationCount: all.length, statusText: [...labels].join(' / '), quoteTime }, stations });
   }
-  return { entries, orphans: orphans.filter(station => stationSearchText(station).includes(query)) };
+  return { entries, orphans: orphans.filter(station => matches(station) && stationSearchText(station).includes(query)) };
 }
 
-function renderPluginInstalled() {
-  const list = $("#plugin-installed-list");
-  if (!list) return;
+const quoteTimes = new Map();
+const installedNodes = new Map();
+let installedPage = 0;
+const installedLimit = 20;
+
+function revealInstalled(id) {
+  $('#plugin-installed-search').value = '';
+  $('#installed-status').value = 'all';
+  state.expandedInstalledId = id;
+  renderPluginInstalled(null, id);
+}
+
+function renderPluginInstalled(event, revealId) {
+  if (event?.target) installedPage = 0;
+  const list = $('#plugin-installed-list');
   const plugins = installedPluginEntries();
-  const knownIds = new Set(plugins.map(plugin => plugin.id));
-  const allOrphans = state.stations.filter(station => !station.pluginId || !knownIds.has(station.pluginId));
-  if (!plugins.length && !allOrphans.length) {
-    state.installedOrder = [];
-    state.installedSelectable = new Set();
-    list.innerHTML = `<p class="plugin-empty">还没有可用插件。到「发现插件」装一个，或点右上「添加站点」。</p>`;
-    updateInstalledSelection();
-    return;
+  const known = new Set(plugins.map(p => p.id));
+  const { entries, orphans } = matchedInstalledPlugins(plugins, state.stations.filter(s => !known.has(s.pluginId)));
+  entries.sort((a, b) => PLUGIN_SOURCE_ORDER.indexOf(pluginSourceKey(a.plugin)) - PLUGIN_SOURCE_ORDER.indexOf(pluginSourceKey(b.plugin)));
+  const all = [...entries, ...orphans.map(station => ({ station }))];
+  const pages = Math.max(1, Math.ceil(all.length / installedLimit));
+  if (revealId) installedPage = Math.floor(all.findIndex(e => (e.plugin || e.station).id === revealId) / installedLimit);
+  installedPage = Math.max(0, Math.min(pages - 1, installedPage));
+  const visible = all.slice(installedPage * installedLimit, (installedPage + 1) * installedLimit);
+  state.installedSelectable = new Set(plugins.filter(plugin => plugin.removable !== false).map(p => p.id));
+  state.installedOrder = visible.filter(e => e.plugin && state.installedSelectable.has(e.plugin.id)).map(e => e.plugin.id);
+  $('#installed-total').textContent = `${all.length} 项 · 第 ${installedPage + 1} / ${pages} 页`;
+  $('#installed-prev').disabled = !installedPage;
+  $('#installed-next').disabled = installedPage + 1 >= pages;
+  const active = document.activeElement;
+  const hadFocus = list.contains(active);
+  const focusId = active.closest('.plugin-entry')?.querySelector('[data-plugin-row]')?.dataset.pluginRow;
+  const live = new Set();
+  let cursor = list.firstElementChild;
+  for (const { plugin, stations, station } of visible) {
+    const key = plugin ? `p:${plugin.id}` : `s:${station.id}`;
+    live.add(key);
+    const html = plugin ? pluginRow(plugin, pluginInstalledActions(plugin), { stations, selectable: plugin.removable !== false }) : stationCard(station);
+    let cached = installedNodes.get(key);
+    if (cached?.html !== html) {
+      const template = document.createElement('template');
+      template.innerHTML = html;
+      const node = template.content.firstElementChild;
+      hydrateIcons(node);
+      if (cached) {
+        if (cursor === cached.node) cursor = node;
+        cached.node.replaceWith(node);
+      }
+      cached = { node, html };
+      installedNodes.set(key, cached);
+    }
+    if (cached.node !== cursor) list.insertBefore(cached.node, cursor);
+    cursor = cached.node.nextElementSibling;
+    const check = cached.node.querySelector('[data-installed-check]');
+    if (check) check.checked = state.installedSelected.has(plugin.id);
   }
-  const { entries, orphans } = matchedInstalledPlugins(plugins, allOrphans);
-  // 可选集合按全量插件算，搜索过滤不该悄悄丢掉已经勾上的选择。
-  state.installedSelectable = new Set(plugins.filter(plugin => plugin.removable !== false).map(plugin => String(plugin.id)));
-  if (!entries.length && !orphans.length) {
-    state.installedOrder = [];
-    list.innerHTML = `<p class="plugin-empty">没有匹配「${escapeHtml(installedQuery())}」的插件或站点。</p>`;
-    updateInstalledSelection();
-    return;
+  for (const [key, { node }] of installedNodes) if (!live.has(key)) {
+    node.remove();
+    installedNodes.delete(key);
   }
-  const groups = new Map(PLUGIN_SOURCE_ORDER.map(key => [key, []]));
-  for (const entry of entries) groups.get(pluginSourceKey(entry.plugin)).push(entry);
-  // installedOrder 按渲染顺序记下可选条目，Shift 区间选择直接照这个顺序取。
-  const ordered = PLUGIN_SOURCE_ORDER.filter(key => groups.get(key).length).flatMap(key => groups.get(key));
-  state.installedOrder = ordered.map(entry => String(entry.plugin.id));
-  list.innerHTML = PLUGIN_SOURCE_ORDER.filter(key => groups.get(key).length).map(key => `<section class="plugin-group">
-    <div class="plugin-group-heading"><h4>${PLUGIN_GROUP_TITLES[key]}</h4><span>${groups.get(key).length}</span></div>
-    ${groups.get(key).map(entry => pluginRow(entry.plugin, pluginInstalledActions(entry.plugin), { stations: entry.stations, selectable: entry.plugin.removable !== false })).join("")}
-  </section>`).join("") + (orphans.length ? `<section class="plugin-group">
-    <div class="plugin-group-heading"><h4>未关联插件</h4><span>${orphans.length}</span></div>
-    ${orphans.map(stationCard).join("")}
-  </section>` : "");
-  hydrateIcons(list);
+  list.querySelector('.plugin-empty')?.remove();
+  if (!visible.length) list.insertAdjacentHTML('beforeend', '<p class="plugin-empty">没有匹配项。请清除筛选或前往「发现插件」。</p>');
+  if (hadFocus && !active.isConnected) (installedNodes.get(`p:${focusId}`)?.node.querySelector('[data-plugin-toggle]') || list.querySelector('[data-plugin-toggle]') || $('#installed-status')).focus({ preventScroll: true });
   updateInstalledSelection();
 }
 
@@ -628,7 +676,7 @@ function renderLocalPlugins() {
     ...plugin,
     source: "local",
     stationCount: catalog.find(item => item.id === plugin.id)?.stationCount || 0
-  }, `<button class="icon-button danger-icon" data-plugin-remove="${escapeHtml(plugin.id)}" type="button" title="移除本地插件" aria-label="移除本地插件">${icon("trash-2", { className: "icon" })}</button>`), { stations: false }).join("") : `<p class="plugin-empty">开发模式下还没有加载本地插件。</p>`;
+  }, `<button class="icon-button danger-icon" data-plugin-remove="${escapeHtml(plugin.id)}" type="button" title="移除本地插件" aria-label="移除本地插件">${icon("trash-2", { className: "icon" })}</button>`, { stations: false })).join("") : `<p class="plugin-empty">开发模式下还没有加载本地插件。</p>`;
   hydrateIcons(list);
 }
 
@@ -1331,8 +1379,10 @@ async function persistStations() {
   const stations = readStations();
   if (stations.some(station => !station.baseUrl)) throw new Error("请填写所有站点地址");
   const removedIds = [...removedStationIds];
-  state.stations = await callService("SAVE_STATIONS", { stations, removedIds, origin: CLIENT_ID });
-  removedStationIds.clear();
+  const generation = stationGeneration;
+  const saved = await callService("SAVE_STATIONS", { stations, removedIds, origin: CLIENT_ID });
+  if (generation === stationGeneration) state.stations = saved;
+  for (const id of removedIds) removedStationIds.delete(id);
   return state.stations;
 }
 
@@ -1340,13 +1390,16 @@ function partialSnapshotMessage(snapshot) {
   return getPartialDiagnostics(snapshot?.normalized).message;
 }
 
-async function refreshStation(stationId) {
+const refreshingStations = new Set();
+async function refreshStation(stationId, loginTab) {
+  if (refreshingStations.has(stationId)) return;
   const card = document.getElementById(`station-card-${stationId}`);
   const button = card?.querySelector("[data-refresh-station]");
   const station = state.stations.find(item => item.id === stationId);
   if (!station?.baseUrl) throw new Error("请先填写站点地址");
   if (!station.enabled) throw new Error("请先启用站点再查询模型");
-  const sourceTabId = state.stationSourceTabIds.get(stationId);
+  refreshingStations.add(stationId);
+  const sourceTabId = loginTab ?? state.stationSourceTabIds.get(stationId);
   const startedAt = Date.now();
   const original = button?.innerHTML || "";
   if (button) {
@@ -1355,22 +1408,24 @@ async function refreshStation(stationId) {
   }
   updateStationQueryStatus({ stationId: station.id, stationName: station.name, status: "running", current: 1, total: 1 });
   try {
-    await persistStations();
-    const data = await callService("REFRESH_STATION", { stationId: station.id, ...(sourceTabId === undefined ? {} : { sourceTabId }) });
-    state.stations = data.stations || state.stations;
-    state.authStatus = data.authStatus || state.authStatus;
-    renderPluginInstalled();
+    await flushStationsSave();
+    if (stationsDirty) throw new Error('站点尚未保存，请稍后重试');
+    const data = await callService("REFRESH_STATION", { stationId: station.id, stationOnly: true, ...(sourceTabId === undefined ? {} : { sourceTabId }) });
+    if (data.authStatus) state.authStatus = [...state.authStatus.filter(row => row.stationId !== stationId), ...data.authStatus.filter(row => row.stationId === stationId)];
+    if (data.rechargeOffers) state.rechargeOffers[stationId] = data.rechargeOffers[stationId];
     const snapshot = (data.snapshots || []).find(row => row.stationId === station.id);
     if (!snapshot) throw new Error("未返回该站点的查询结果");
+    quoteTimes.set(stationId, snapshot);
+    applyAuthData({ authStatus: state.authStatus });
     const status = snapshot.status === "success" ? "success" : snapshot.status === "partial" ? "partial" : "error";
     const modelCount = snapshot.normalized?.data?.length || 0;
     updateStationQueryStatus({ stationId: station.id, stationName: station.name, status, modelCount, durationMs: Date.now() - startedAt, error: snapshot.error || (status === "partial" ? partialSnapshotMessage(snapshot) : "") });
     toast(status === "success" ? `已查询 ${modelCount} 个模型` : status === "partial" ? `部分查询：${modelCount} 个模型，${partialSnapshotMessage(snapshot)}` : `查询失败：${snapshot.error || "请查看仪表盘"}`);
-    await refreshRechargeEvidence();
   } catch (error) {
     updateStationQueryStatus({ stationId: station.id, stationName: station.name, status: "error", error: error.message || String(error), durationMs: Date.now() - startedAt });
     toast(error.message || String(error));
   } finally {
+    refreshingStations.delete(stationId);
     if (button) {
       button.disabled = false;
       button.innerHTML = original;
@@ -1656,11 +1711,12 @@ async function load() {
     state.settings = data.settings;
     state.references = data.references || {};
     state.rechargeOffers = data.rechargeOffers || {};
+    for (const snapshot of data.snapshots || []) quoteTimes.set(snapshot.stationId, snapshot);
     renderSettings();
     renderPluginWorkspace();
     renderAbout();
     refreshUpdateState();
-    renderStations();
+    $("#station-count").textContent = String(state.stations.length);
     hydrateIcons();
     const params = new URLSearchParams(location.search);
     const siteOrigin = currentSiteOrigin(params.get("addSite"));
@@ -1749,6 +1805,7 @@ async function analyzeStation(siteUrl, sourceTabId) {
   input.setCustomValidity("");
   const existing = state.stations.find(station => currentSiteOrigin(station.baseUrl) === siteOrigin);
   if (existing && !window.confirm("该站点已有配置。仍要添加一份独立配置吗？")) {
+    revealInstalled(existing.pluginId || existing.id);
     const card = [...$("#plugin-installed-list").querySelectorAll(".station-card")].find(item => item.dataset.stationId === existing.id);
     card?.scrollIntoView({ behavior: "smooth", block: "center" });
     toast("已保留现有站点配置");
@@ -1834,6 +1891,7 @@ function commitStationPreview() {
   };
   state.stations.push(station);
   if (Number.isInteger(pending.sourceTabId)) state.stationSourceTabIds.set(station.id, pending.sourceTabId);
+  revealInstalled(station.pluginId || station.id);
   renderStations();
   const card = document.querySelector(`[data-station-id="${station.id}"]`);
   card?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1930,18 +1988,40 @@ $("#dev-plugin-file").addEventListener("change", async event => {
 });
 function applyAuthData(data) {
   const openRows = [...document.querySelectorAll(".station-auth[open]")].map(node => [node.dataset.authStation, node.dataset.authScope]);
-  state.authStatus = data.authStatus || [];
-  state.stations = data.stations || state.stations;
+  state.authStatus = data.stationId
+    ? [...state.authStatus.filter(row => row.stationId !== data.stationId), ...data.authStatus]
+    : data.authStatus || [];
+  // Authentication responses must not overwrite local edits.
   renderPluginInstalled();
   for (const node of document.querySelectorAll(".station-auth")) {
     if (openRows.some(([id, scope]) => id === node.dataset.authStation && scope === node.dataset.authScope)) node.open = true;
   }
 }
 
+let pendingLogin;
+document.addEventListener('visibilitychange', async () => {
+  if (document.hidden || !pendingLogin) return;
+  const { stationId, scope, tabId } = pendingLogin;
+  pendingLogin = null;
+  const row = state.authStatus.find(r => r.stationId === stationId && r.authScope === scope);
+  if (!row) return;
+  try {
+    if (row.canCheck) {
+      applyAuthData(await callService('AUTH_RENEW_NOW', { stationId, stationOnly: true }));
+      const checked = state.authStatus.find(r => r.stationId === stationId && r.authScope === scope);
+      toast(checked ? `${checked.stationName}：${authStatusLabel(checked)}` : '该站已移除');
+    } else {
+      await refreshStation(stationId, tabId);
+    }
+  } catch (error) { toast(error.message); }
+});
 $("#plugin-installed-list").addEventListener("click", async event => {
   const openButton = event.target.closest("[data-auth-open]");
   if (openButton) {
-    try { await chrome.tabs.create({ url: openButton.dataset.authOpen }); }
+    try {
+      const tab = await chrome.tabs.create({ url: openButton.dataset.authOpen });
+      pendingLogin = { stationId: openButton.dataset.loginStation, scope: openButton.dataset.loginScope, tabId: tab.id };
+    }
     catch (error) { toast(error.message); }
     return;
   }
@@ -1949,7 +2029,7 @@ $("#plugin-installed-list").addEventListener("click", async event => {
   if (!button) return;
   button.disabled = true;
   try {
-    applyAuthData(await callService("AUTH_RENEW_NOW", { stationId: button.dataset.authRenew }));
+    applyAuthData(await callService("AUTH_RENEW_NOW", { stationId: button.dataset.authRenew, stationOnly: true }));
     toast("检查结束，连接状态已更新");
   } catch (error) { toast(error.message); }
   finally { button.disabled = false; }
@@ -2014,9 +2094,8 @@ $("#plugin-installed-list").addEventListener("click", event => {
 $("#plugin-registry-list").addEventListener("click", event => {
   const manage = event.target.closest("[data-plugin-manage]");
   if (manage) {
-    state.expandedInstalledId = manage.dataset.pluginManage;
     activateSettingsView("installed");
-    renderPluginInstalled();
+    revealInstalled(manage.dataset.pluginManage);
     const row = [...document.querySelectorAll("[data-plugin-row]")].find(node => node.dataset.pluginRow === manage.dataset.pluginManage);
     row?.scrollIntoView({ block: "center" });
     row?.querySelector("[data-plugin-connect], [data-plugin-toggle]")?.focus();
@@ -2063,6 +2142,10 @@ $("#registry-page-size").addEventListener("change", event => {
   changeRegistryPage();
 });
 $("#plugin-registry-search").addEventListener("input", () => changeRegistryPage());
+$('#installed-status').addEventListener('change', renderPluginInstalled);
+$('#installed-prev').addEventListener('click', () => { installedPage--; renderPluginInstalled(); });
+$('#installed-next').addEventListener('click', () => { installedPage++; renderPluginInstalled(); });
+$('#installed-reset').addEventListener('click', () => { revealInstalled(''); installedPage = 0; renderPluginInstalled(); $('#plugin-installed-search').focus(); });
 $("#plugin-installed-search").addEventListener("input", renderPluginInstalled);
 for (const button of document.querySelectorAll("[data-registry-filter]")) {
   button.addEventListener("click", () => {
@@ -2166,6 +2249,7 @@ $("#plugin-installed-list").addEventListener("change", event => {
   station.enabled = event.target.checked;
   scheduleStationsSave();
   card.classList.toggle("is-disabled", !station.enabled);
+  if ($('#installed-status').value !== 'all') renderPluginInstalled();
 });
 $("#station-config-form").addEventListener("submit", event => {
   event.preventDefault();
@@ -2218,6 +2302,7 @@ const AUTO_SAVE_DELAY = 400;
 let settingsSaveTimer = 0;
 let stationsSaveTimer = 0;
 let settingsDirty = false;
+let stationGeneration = 0;
 let stationsDirty = false;
 let settingsSaveChain = Promise.resolve();
 let stationsSaveChain = Promise.resolve();
@@ -2238,6 +2323,7 @@ function scheduleSettingsSave() {
 }
 
 function scheduleStationsSave() {
+  stationGeneration++;
   stationsDirty = true;
   clearTimeout(stationsSaveTimer);
   stationsSaveTimer = setTimeout(() => void flushStationsSave(), AUTO_SAVE_DELAY);

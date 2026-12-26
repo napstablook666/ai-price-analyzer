@@ -118,7 +118,9 @@ export function parseRechargeOffer(body, spec, endpoint, checkedAt = Date.now())
   if (body?.success === false || (body?.code !== undefined && ![0, 200, "0", "200"].includes(body.code))) {
     const needsLogin = [401, 403, "401", "403"].includes(body?.code)
       || /登录|登入|会话|unauthenticated|unauthorized|sign.?in|log.?in/i.test(String(body?.message || body?.msg || ""));
-    return createRechargeOffer(spec, endpoint, needsLogin ? "needsLogin" : "failed", needsLogin ? "auth-required" : "business-error", checkedAt);
+    const code = Number(body?.code);
+    const issue = code === 403 || code === 429 ? `http-${code}` : needsLogin ? 'auth-required' : 'business-error';
+    return createRechargeOffer(spec, endpoint, needsLogin ? 'needsLogin' : 'failed', issue, checkedAt);
   }
   if (typeof body === "string") {
     const needsLogin = /登录|登入|sign.?in|log.?in/i.test(body)

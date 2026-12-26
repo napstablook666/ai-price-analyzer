@@ -152,17 +152,20 @@ async function collectWithCookieAuth(station, collection, cookieAuth) {
   }
 }
 
+import { connectionInfo } from "./shared/plugin-status.js";
 async function authStatusForUi(stations) {
   const authStations = stations.filter(station => authCapabilityStatusesForStation(station, providerForStation(station)).length);
   if (!authStations.length) return [];
   const ids = authStations.map(station => station.id);
-  const [storedRows, alarms, successes, offers, roster] = await Promise.all([
+  const byId = new Map(authStations.map(station => [station.id, station]));
+  const [storedRows, alarms, successes, offers, roster, attempts] = await Promise.all([
     listStationAuthStates(),
     chrome.alarms?.getAll ? chrome.alarms.getAll().catch(() => []) : Promise.resolve([]),
-    getLatestSnapshots(ids, snapshot => snapshot.status === "success" && !snapshotNeedsRefresh(stations.find(station => station.id === snapshot.stationId), snapshot)),
+    getLatestSnapshots(ids, snapshot => snapshot.status === "success" && !snapshotNeedsRefresh(byId.get(snapshot.stationId), snapshot)),
     getStationRechargeOffers(ids),
-    readKeepaliveRoster()
+    readKeepaliveRoster(), getLatestSnapshots(ids)
   ]);
+  const latest = new Map(attempts.filter(snapshot => !snapshotNeedsRefresh(byId.get(snapshot.stationId), snapshot)).map(snapshot => [snapshot.stationId, snapshot]));
   const collectionTimes = new Map(successes.map(snapshot => [snapshot.stationId, snapshot.collectedAt]));
   const stored = new Map((storedRows || []).map(row => [row.stationId, row]));
   const alarmByName = new Map((Array.isArray(alarms) ? alarms : []).map(a => [String(a?.name || ""), a]));
@@ -175,10 +178,20 @@ async function authStatusForUi(stations) {
     const provider = providerForStation(station);
     const saved = stored.get(station.id) || {};
     const alarm = alarmByName.get(keepaliveAlarmName(station.id));
-    rows.push(...authCapabilityStatusesForStation(station, provider, saved, alarm?.scheduledTime).map(row => ({
-      ...row,
-      lastCollectionSuccessAt: row.authScope === "recharge" ? offers[station.id]?.lastSuccess?.checkedAt || null : collectionTimes.get(station.id) || null
-    })));
+    for (const row of authCapabilityStatusesForStation(station, provider, saved, alarm?.scheduledTime)) {
+      const recharge = row.authScope === "recharge";
+      row.lastCollectionSuccessAt = recharge ? offers[station.id]?.lastSuccess?.checkedAt || null : collectionTimes.get(station.id) || null;
+      // The existing keepalive operation probes price only. Never borrow it for recharge.
+      if (recharge) {
+        row.canCheck = false;
+        row.connectionState = "unknown";
+        row.lastCheckedAt = row.lastRenewedAt = row.nextCheckAt = row.expiresAt = null;
+        row.renewFailures = 0;
+      }
+      if (!recharge && saved.checkIssue) row.checkIssue = saved.checkIssue;
+      row.login = connectionInfo(row, recharge ? offers[station.id]?.lastAttempt : latest.get(station.id));
+      rows.push(row);
+    }
   }
   // 面板按站名排：仓里的顺序跟着采集写入走，不排会每轮跳。
   return rows.sort((left, right) => left.stationName.localeCompare(right.stationName, "zh-CN"));
@@ -437,6 +450,7 @@ function errorSnapshot(station, error, previous) {
     stationName: station.name,
     collectedAt: Date.now(),
     status: "error",
+    lastSuccessAt: previous?.status === "success" ? previous.collectedAt : previous?.lastSuccessAt || null,
     source: station.adapter?.kind || "unknown",
     normalized: previous?.normalized || { sourceFormat: "error", data: [], group_ratio: {} },
     error: error.message || String(error)
@@ -1793,6 +1807,7 @@ case "UNINSTALL_PLUGINS": return uninstallPlugins(message.ids);
       if (!station) throw new Error("站点不存在，先刷新插件列表");
       if (!authCapabilitiesForProvider(providerForStation(station)).price.canCheck) throw new Error("这个站没有后台检查能力，请打开站点或保存令牌");
       await runAuthKeepalive([id], { force: true });
+      if (message.stationOnly) return { stationId: id, authStatus: await authStatusForUi([station]) };
       return dashboard();
     }
     case "REFRESH_ALL": {
@@ -1832,6 +1847,13 @@ case "UNINSTALL_PLUGINS": return uninstallPlugins(message.ids);
       const enabledIds = new Set((await getPreparedStations()).filter(item => item.enabled === true).map(item => item.id));
       if (stationIds.some(id => !enabledIds.has(id))) throw new Error("站点不存在或未启用");
       const result = await refreshAll({ stationIds, sourceTabId: message.sourceTabId });
+      if (message.stationOnly && stationIds.length === 1) {
+        const selected = (await getPreparedStations()).filter(s => s.id === stationIds[0]);
+        const [snapshots, authStatus, rechargeOffers] = await Promise.all([
+          getLatestSnapshots(stationIds), authStatusForUi(selected), getStationRechargeOffers(stationIds)
+        ]);
+        return { snapshots, authStatus, rechargeOffers, refreshSummary: result.summary };
+      }
       return { ...(await dashboard()), refreshSummary: result.summary };
     }
     case "FETCH_REFERENCES": {

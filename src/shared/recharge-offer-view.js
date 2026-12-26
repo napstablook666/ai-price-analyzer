@@ -63,6 +63,8 @@ function detailList(items) {
 }
 
 function statusLabel(offer) {
+  if (offer?.issue?.endsWith('-403')) return '权限不足，充值方案未更新';
+  if (offer?.issue?.endsWith('-429')) return '请求限流，充值方案未更新';
   return ({ ok: "已采集，待核验", needsLogin: "需要登录，充值方案未更新", failed: "充值采集失败，保留旧记录", stale: "旧记录，待重新采集", unsupported: "接口暂不支持" })[offer?.status] || "尚未采集";
 }
 

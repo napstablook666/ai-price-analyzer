@@ -151,6 +151,7 @@ test("cookie 续期连续 3 次 5xx 才转 needsLogin", async () => {
   await run();
   assert.equal(store.data.get("clawcn").status, "needsLogin");
   assert.equal(store.data.get("clawcn").renewFailures, 3);
+  assert.equal(store.data.get('clawcn').checkIssue, '检查失败');
 });
 
 test("refresh-token 续期带上 origin，401 后保留凭据并等待重新连接", async () => {

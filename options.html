@@ -81,11 +81,18 @@
             </div>
             <div class="plugin-toolbar plugin-toolbar-installed">
               <label class="plugin-search"><span data-icon="search" class="icon"></span><span class="sr-only">搜索已安装插件</span><input id="plugin-installed-search" type="search" placeholder="搜索插件、域名、站点名" autocomplete="off"></label>
-              <label class="check-label"><input id="installed-select-all" type="checkbox"><span>全选</span></label>
+              <select id="installed-status" aria-label="筛选插件状态"><option value="all">全部状态</option><option value="enabled">已启用</option><option value="disabled">已停用</option><option value="login">需登录</option><option value="verified">已登录</option><option value="unknown">未检查 / 待验证</option><option value="error">异常</option></select>
+              <label class="check-label"><input id="installed-select-all" type="checkbox"><span>本页全选</span></label>
               <span id="installed-selected-count" class="plugin-selected-count" aria-live="polite">已选 0 项</span>
               <button class="button button-quiet button-small" id="uninstall-selected-plugins" type="button" disabled><span data-icon="trash-2" class="icon"></span><span>移除所选</span></button>
             </div>
-            <div id="plugin-installed-list" class="plugin-list" aria-live="polite"></div>
+            <nav class="plugin-toolbar" aria-label="已安装插件分页">
+              <span id="installed-total" role="status"></span>
+              <button type="button" class="button button-quiet button-small" id="installed-prev">上一页</button>
+              <button type="button" class="button button-quiet button-small" id="installed-next">下一页</button>
+              <button type="button" class="button button-quiet button-small" id="installed-reset">清除筛选</button>
+            </nav>
+            <div id="plugin-installed-list" class="plugin-list"></div>
           </section>
         </section>
 

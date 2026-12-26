@@ -241,6 +241,25 @@
 .plugin-row-actions .button { min-height: 22px; padding: 0 8px; font-size: 10px; }
 .plugin-toolbar-installed { margin-bottom: 12px; }
 .plugin-toolbar-installed .button .icon { width: 12px; height: 12px; }
+#installed-status { width: auto; min-height: 32px; }
+#installed-total { margin-right: auto; color: var(--text-2); font-variant-numeric: tabular-nums; }
+#plugin-installed-list { grid-template-columns: minmax(0, 1fr); align-content: start; }
+#plugin-installed-list .plugin-row { padding: 10px; }
+#plugin-installed-list :is(.plugin-row-line1,.plugin-row-line2,.plugin-row-actions) { flex-wrap: wrap; }
+#plugin-installed-list :is(.station-badge,.plugin-row-meta) { white-space: normal; overflow-wrap: anywhere; }
+#plugin-installed-list .is-expanded .plugin-row { background: var(--surface-2); }
+.installed-detail { display: grid; gap: 12px; min-width: 0; padding: 12px; background: var(--surface); overflow-wrap: anywhere; }
+@media (min-width: 1120px) {
+  #plugin-installed-list:has(.installed-detail) { grid-template-columns: minmax(0, 3fr) minmax(360px, 2fr); column-gap: 16px; align-items: start; }
+  #plugin-installed-list .plugin-entry.is-expanded { display: contents; }
+  #plugin-installed-list .installed-detail { position: sticky; top: 12px; grid-column: 2; grid-row: 1 / span 20; max-height: calc(100vh - 40px); overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+  #plugin-installed-list > *, #plugin-installed-list .plugin-row { grid-column: 1; }
+}
+@media (max-width: 680px) {
+  #plugin-installed-list .plugin-row { flex-wrap: wrap; }
+  #plugin-installed-list .plugin-row-toggle { flex-basis: 60%; }
+  #plugin-installed-list .plugin-row-actions { margin-left: auto; }
+}
 .plugin-version { padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; color: var(--text-3); font-family: var(--font-mono); font-size: 10px; }
 .plugin-empty { margin: 0; padding: 20px; border: 1px dashed var(--line); border-radius: 8px; color: var(--text-2); font-size: 12px; text-align: center; }
 .registry-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }

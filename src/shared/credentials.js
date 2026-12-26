@@ -35,6 +35,7 @@ function normalizeCredential(value) {
     lastRenewedAt: positiveOrNull(value?.lastRenewedAt),
     lastCheckedAt: positiveOrNull(value?.lastCheckedAt),
     renewFailures: Number.isFinite(failures) && failures > 0 ? Math.floor(failures) : 0,
+    ...(['权限不足', '请求限流', '网络异常', '解析失败', '检查失败'].includes(value?.checkIssue) && failures > 0 ? { checkIssue: value.checkIssue } : {}),
     status: CREDENTIAL_STATUSES.has(value?.status) ? value.status : RENEWAL_DEFAULTS.status
   };
 }
@@ -134,7 +135,7 @@ export async function listStationAuthStates(chromeApi = globalThis.chrome) {
   const { credentials } = await readStationCredentials(chromeApi);
   return Object.entries(credentials).map(([stationId, value]) => {
     const { refreshToken, ...renewal } = pickRenewal(value);
-    return { stationId, ...renewal, hasToken: Boolean(value.token), hasIdentity: Boolean(value.identity), hasRefreshToken: Boolean(refreshToken) };
+    return { stationId, ...renewal, ...(value.checkIssue ? { checkIssue: value.checkIssue } : {}), hasToken: Boolean(value.token), hasIdentity: Boolean(value.identity), hasRefreshToken: Boolean(refreshToken) };
   });
 }
 export function setStationCredential(stationId, credential = {}, chromeApi = globalThis.chrome) {

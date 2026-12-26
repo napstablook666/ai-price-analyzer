@@ -127,6 +127,9 @@ async function withHeaderRule(chromeApi, station, origin, requestUrl, headers, r
   }
 }
 
+function httpIssue(response) {
+  return response.status === 403 ? '权限不足' : response.status === 429 ? '请求限流' : '检查失败';
+}
 function isUnauthorized(response) {
   return response.status === 401 || response.status === 403;
 }
@@ -141,11 +144,11 @@ async function renewWithCookie(station, config, ctx) {
     { header: "cookie", operation: "set", value: `${config.cookieName}=${cookie.value}` }
   ], async () => {
     const response = await ctx.request(refreshUrl, { method: "POST", headers: { Accept: "application/json" } });
-    if (isUnauthorized(response)) return { status: "needsLogin", unauthorized: true, error: config.failureMessage };
-    if (!response.ok) return { status: "unknown", error: config.failureMessage };
+    if (isUnauthorized(response)) return { status: "needsLogin", unauthorized: true, checkIssue: response.status === 403 ? '权限不足' : null, error: config.failureMessage };
+    if (!response.ok) return { status: "unknown", checkIssue: httpIssue(response), error: config.failureMessage };
     const payload = await response.json();
     const token = String(readRenewalPath(payload, config.accessTokenPath) || "").trim();
-    if (!token) return { status: "needsLogin", definitive: true, error: config.failureMessage };
+    if (!token) return { status: "needsLogin", definitive: true, checkIssue: '解析失败', error: config.failureMessage };
     return { token, expiresAt: expiryFromAbsolute(readRenewalPath(payload, config.expiresAtPath), ctx.now), status: "ok" };
   });
 }
@@ -165,11 +168,11 @@ async function renewWithRefreshToken(station, config, base, ctx) {
       headers: { Accept: "application/json", "Content-Type": "application/json" },
       body: JSON.stringify({ [config.requestTokenKey]: base.refreshToken })
     });
-    if (isUnauthorized(response)) return { status: "needsLogin", unauthorized: true, error: config.failureMessage };
-    if (!response.ok) return { status: "unknown", error: config.failureMessage };
+    if (isUnauthorized(response)) return { status: "needsLogin", unauthorized: true, checkIssue: response.status === 403 ? '权限不足' : null, error: config.failureMessage };
+    if (!response.ok) return { status: "unknown", checkIssue: httpIssue(response), error: config.failureMessage };
     const payload = await response.json();
     const token = String(readRenewalPath(payload, config.accessTokenPath) || "").trim();
-    if (!token) return { status: "needsLogin", definitive: true, error: config.failureMessage };
+    if (!token) return { status: "needsLogin", definitive: true, checkIssue: '解析失败', error: config.failureMessage };
     return {
       token,
       refreshToken: String(readRenewalPath(payload, config.refreshTokenPath) || base.refreshToken),
@@ -212,11 +215,11 @@ async function probeSession(station, config, base, ctx) {
   try {
     response = await ctx.request(url, { method: "GET", credentials: "include", headers });
   } catch {
-    return { status: "unknown", error: config.failureMessage };
+    return { status: 'unknown', checkIssue: '网络异常', error: config.failureMessage };
   }
   if (response.ok) return { ...base, status: "ok", expiresAt: ctx.now + config.probeTtlMs };
-  if (isUnauthorized(response)) return { ...base, status: "needsLogin", unauthorized: true, error: config.missingMessage };
-  return { status: "unknown", error: config.failureMessage };
+  if (isUnauthorized(response)) return { ...base, status: 'needsLogin', unauthorized: true, checkIssue: response.status === 403 ? '权限不足' : null, error: config.missingMessage };
+  return { status: 'unknown', checkIssue: httpIssue(response), error: config.failureMessage };
 }
 
 // 页面侧续期成功后把新令牌报上来，这里落仓。页面关掉、worker 被回收都不影响。
@@ -327,6 +330,8 @@ async function executeRenewal(station, renewal, deps) {
           : applyKeepaliveResult({ renewFailures: failures }, false, now);
     const patch = {
       ...outcome, lastCheckedAt: now,
+      // 调度器连续失败后停止重试，但网络错误不是登录过期的证据。仅保留预定义分类。
+      checkIssue: result.checkIssue || (!definitive && !succeeded && !result.skipped ? '检查失败' : null),
       // 失败保留原始过期时间和可恢复凭据；不把网络失败当作令牌丢失。
       ...(succeeded ? {
         expiresAt: result.expiresAt ?? null,
@@ -348,9 +353,9 @@ async function executeRenewal(station, renewal, deps) {
   try {
     if (config.kind === "session-probe") result = await probeSession(station, config, base, ctx);
     else result = await (config.kind === "cookie" ? renewWithCookie(station, config, ctx) : renewWithRefreshToken(station, config, base, ctx));
-  } catch {
+  } catch (error) {
     // 不记录网络库的任意异常正文（可能含凭据、私有响应）；前两次保留未知并退避。
-    result = { status: "unknown" };
+    result = { status: 'unknown', checkIssue: error instanceof SyntaxError ? '解析失败' : '网络异常' };
   }
   return persist(result);
 }

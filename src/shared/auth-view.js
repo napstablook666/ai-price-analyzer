@@ -1,6 +1,7 @@
 import { escapeHtml } from "./ui.js";
 
 export function authStatusLabel(row) {
+  if (row.login) return row.login.label;
   if (row.capability === "page-session") return "采集时复用";
   if (row.capability === "manual-token") return row.credentialSaved ? "令牌已保存" : "待保存令牌";
   if (row.connectionState === "reconnect") return "需要重新连接";
@@ -13,6 +14,14 @@ export function authStatusLabel(row) {
 }
 
 export function authStatusSummary(rows) {
+  if (rows.some(row => row.login)) {
+    const labels = new Map();
+    for (const row of rows) {
+      const label = authStatusLabel(row);
+      labels.set(label, (labels.get(label) || 0) + 1);
+    }
+    return [...labels].map(([label, count]) => `${count} 项${label}`).join(' · ');
+  }
   const counts = { verified: 0, saved: 0, reconnect: 0, unknown: 0, page: 0, manual: 0 };
   for (const row of rows) {
     const key = row.capability === "manual-token" ? "manual" : row.connectionState;
@@ -33,7 +42,8 @@ function relativeTime(value) {
 
 function capabilityNote(row) {
   if (row.capability === "manual-token") return "无后台检查；保存令牌不代表验证成功。失效后需重新保存。";
-  if (row.capability === "page-session") return row.sessionReuseReason || "仅在采集时复用页面登录态，无后台检查。";
+  if (row.capability === "page-session") return `仅在采集时复用页面登录态，无后台检查。${row.sessionReuseReason || ''}`;
+  if (row.authScope === 'recharge' && !row.canCheck) return '充值方案在单站采集时复查；报价连接状态不代表充值权限。';
   if (row.capability === "probe-only") return "只检查当前会话，不会换出新令牌；会话失效后需打开站点重新登录。";
   return "后台按插件声明尝试续期；首次连接或刷新凭据失效时仍需打开站点登录。";
 }
@@ -48,10 +58,10 @@ function tokenForm(row) {
 
 // 两个入口使用同一套派生状态和动作，不让设置页与比价页给出相反结论。
 export function authConnectionMarkup(row) {
-  const reconnect = row.connectionState === "reconnect";
+  const reconnect = row.login ? row.login.key === 'login' : row.connectionState === 'reconnect';
   const scopeLabel = row.authScope === "recharge" ? "充值方案" : "模型价格";
-  const openLabel = reconnect ? "打开站点重新登录" : row.missingField === "identity" ? "打开站点采集一次" : "打开站点";
-  const openButton = row.baseUrl ? `<button type="button" class="button button-quiet button-small" data-auth-open="${escapeHtml(row.baseUrl)}" aria-label="${escapeHtml(row.stationName)} · ${openLabel}">${openLabel}</button>` : "";
+  const openLabel = row.login?.key === 'verified' ? '打开站点' : reconnect ? '打开站点重新登录' : row.missingField === 'identity' ? '打开站点采集一次' : '去登录';
+  const openButton = row.baseUrl ? `<button type="button" class="button button-quiet button-small" data-login-station="${escapeHtml(row.stationId)}" data-login-scope="${row.authScope === 'recharge' ? 'recharge' : 'price'}" data-auth-open="${escapeHtml(row.baseUrl)}" aria-label="${escapeHtml(row.stationName)} · ${openLabel}">${openLabel}</button>` : "";
   const checkButton = row.canCheck ? `<button type="button" class="button button-quiet button-small" data-auth-renew="${escapeHtml(row.stationId)}" aria-label="检查 ${escapeHtml(row.stationName)} 的${scopeLabel}连接">立即检查</button>` : "";
   const credentialLabel = row.capability === "page-session" || row.renewalKind === "cookie" ? "由浏览器管理" : row.credentialSaved ? "已保存" : "尚未保存";
   const fact = (label, value) => `<div><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>`;
