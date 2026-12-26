@@ -114,7 +114,7 @@ let lastRefreshSummary = null;
 let pageFilterKey = null;
 const getDerivedRows = createDashboardRowsCache();
 const refreshRows = new Map();
-const PRICING_REASON_LABELS = { currency_unverified: "币种待核验", cache_write_1h_missing: "缺少 1 小时缓存价", price_missing: "中转价格未收录" };
+const PRICING_REASON_LABELS = { usage_price_missing: '本次用量缺少对应单价', currency_unverified: "币种待核验", cache_write_1h_missing: "缺少 1 小时缓存价", price_missing: "中转价格未收录" };
 
 
 
@@ -204,6 +204,8 @@ function partialStatusLabel(row) {
 
 function statusMarkup(row, includeOfficial = true) {
   const tags = [];
+  if (row.stale) tags.push(`<span class="status-tag warning">采集失败 · 旧价 ${row.collectedAt ? new Date(row.collectedAt).toLocaleString('zh-CN') : '时间未知'}</span>`);
+  if (row.groupAvailable === false) tags.push('<span class="status-tag warning">分组不可用</span>');
   if (row.incomplete) tags.push(`<span class="status-tag warning">${icon("triangle-alert", { className: "icon" })}${partialStatusLabel(row)}</span>`);
   if (includeOfficial && !row.officialName) tags.push(`<span class="status-tag muted">${icon("circle-help", { className: "icon" })}未匹配</span>`);
   if (row.evidence === "estimated") tags.push(`<span class="status-tag warning">${icon("calculator", { className: "icon" })}价格推导</span>`);
@@ -636,9 +638,13 @@ function priceGridMarkup(row, currency, officialQuotedPrices, chartMarkup = "") 
   const relayFormat = cell => formatSourcePrice(cell.value, row.sourceCurrency, cell.precise ? 6 : 4);
   // 基准和中转同口径，同一费用项直接比大小上色：中转更贵标红，更便宜标绿。
   const toneOf = entry => {
-    const dir = priceEntryTone(entry);
-    if (dir === "neutral") return null;
-    return { dir, percent: Math.abs((entry.relay.value / entry.official.value - 1) * 100).toFixed(1) };
+    // 原价可能是两种币种；颜色和百分比只比较同为人民币的对应费用项。
+    const field = ({ 输入:'input', 输出:'output', 缓存读:'cacheRead', 缓存写:'cacheWrite', '缓存写入（1h）':'cacheWrite1h', 按次:'request' })[entry.base];
+    if (!field || !entry.relay || !entry.official || row.pricingUnavailable || row.stale) return null;
+    const relay = row.costPrices?.[field], official = row.officialPrices?.[field];
+    const dir = priceEntryTone({ relay: { ...entry.relay, value: relay }, official: { ...entry.official, value: official } });
+    if (dir === 'neutral') return null;
+    return { dir, percent: Math.abs((relay / official - 1) * 100).toFixed(1) };
   };
   const toneClass = tone => tone ? ` is-${tone.dir}` : "";
   const toneMark = tone => tone ? `<span class="price-tone-mark" aria-hidden="true">${tone.dir === "up" ? "▲" : "▼"}</span>` : "";
@@ -663,7 +669,7 @@ function priceGridMarkup(row, currency, officialQuotedPrices, chartMarkup = "") 
     const tone = toneOf(entry);
     const title = `${entry.base} · 基准 ${officialText} / 中转 ${relayText}${toneTitle(tone)}`;
     // 基准和中转同价时只留一个数，箭头省掉，一排三个缓存项才放得下
-    if (entry.official && entry.relay && officialText === relayText) {
+    if (!tone && entry.official && entry.relay && officialText === relayText) {
       return `<span class="price-mini" title="${escapeHtml(title)}"><span class="price-mini-key">${escapeHtml(label)}</span><span class="price-mini-pair"><span class="price-mini-relay">${escapeHtml(relayText)}</span></span></span>`;
     }
     return `<span class="price-mini" title="${escapeHtml(title)}"><span class="price-mini-key">${escapeHtml(label)}</span><span class="price-mini-pair"><span class="price-mini-official">${escapeHtml(officialText)}</span><span class="price-mini-arrow" aria-hidden="true">→</span><span class="price-mini-relay${toneClass(tone)}">${toneMark(tone)}${escapeHtml(relayText)}</span></span></span>`;
@@ -954,7 +960,11 @@ function renderRows() {
   $("#comparison-next").disabled = page.page + 1 >= page.pageCount;
   $("#result-count").textContent = `${filtered.length} 条报价`;
   const firstVisibleIndex = page.page * pageSize;
-  $("#comparison-body").innerHTML = visible.map((row, index) => {
+  const body = $('#comparison-body');
+  // 只保留上一屏的格式化结果。价格、资格、汇率、排名及站点链接任一变化都要重新生成。
+  const markup = new Map();
+  const rate = exchangeRateInfoForRender().rate;
+  const fragments = visible.map((row, index) => {
     const station = stationFor(row);
     const delta = row.pricingUnavailable ? null
       : !Number.isFinite(row.monthlyCost) ? null : (Number.isFinite(row.diffPercent) ? row.diffPercent : null);
@@ -971,21 +981,64 @@ function renderRows() {
     const monthlyRanking = monthlyCostRankingFor(row, monthlyCostRankings);
     const modelName = row.displayNameOverride || row.modelName || row.displayName;
     const tierTag = row => (row.tierName && row.tierName !== "标准" ? row.tierName : "");
+    const rowClasses = [bandClasses[index], categoryClass && `category-${categoryClass}`].filter(Boolean).join(' ');
+    const signature = JSON.stringify([row, station.pluginId, station.baseUrl, currency, rate, isPublic, monthlyRanking.rank, monthlyRanking.total, monthlyRanking.baseline]);
+    const cached = body.lastMarkup?.get(signature);
+    if (cached) {
+      markup.set(signature, cached);
+      return { rowClasses, html: cached };
+    }
     const officialNote = !isPublic ? modelMatchMarkup(row, currency) : "";
-    const rowClasses = [bandClasses[index], categoryClass && `category-${categoryClass}`].filter(Boolean).join(" ");
-    return `<tr class="${rowClasses}" data-offer-position="${firstVisibleIndex + index}">
+    const html = `<tr>
       <td data-label="模型"><div class="model-cell"><div class="model-head">${modelIconMarkup(row)}<span class="model-name" title="${escapeHtml(modelName)}">${escapeHtml(modelName)}</span>${!isPublic && row.officialName ? `<span class="provider-tag">${escapeHtml(providerLabel(row.provider))}</span>` : ""}${!isPublic && tierTag(row) ? `<span class="status-tag muted">${escapeHtml(tierTag(row))}</span>` : ""}</div>${officialNote ? `<span class="model-meta">${officialNote}</span>` : ""}</div></td>
-      <td data-label="中转站"><div class="station-cell">${stationSiteLinkMarkup(station, row)}<span class="station-meta">${escapeHtml(row.groupName || "未分组")}${row.groupRatio ? ` · ×${escapeHtml(row.groupRatio)}` : ""}${billingModeTagMarkup(row)}</span>${rechargeTierMarkup(row)}</div></td>
-      <td colspan="3" data-label="费用项" class="price-cell is-section-start paid-only-column"${isPublic ? " hidden" : ""}>${priceCellMarkup(row, currency, officialQuotedPrices, monthlyCostChartMarkup(row, currency, monthlyRanking, index))}</td>
+      <td data-label="中转站"><div class="station-cell">${stationSiteLinkMarkup(station, row)}<span class="station-meta">${escapeHtml(row.groupName || "未分组")}${row.groupRatio ? ` · ×${escapeHtml(row.groupRatio)}` : ""}${billingModeTagMarkup(row)}</span>${rechargeTierMarkup(row)}${!isPublic && (row.stale || row.pricingUnavailable || !row.groupAvailable || row.incomplete) ? statusMarkup(row) : ''}</div></td>
+      <td colspan="3" data-label="费用项" class="price-cell is-section-start paid-only-column"${isPublic ? " hidden" : ""}>${priceCellMarkup(row, currency, officialQuotedPrices, monthlyCostChartMarkup(row, currency, monthlyRanking, 0))}</td>
       <td data-label="月成本 · 折算单价" class="cost-combined-cell is-section-start paid-only-column"${isPublic ? " hidden" : ""}>${costCombinedMarkup(row, currency, deltaClass, deltaLabel)}</td>
       <td data-label="状态" class="public-only-column"${isPublic ? "" : " hidden"}><div class="recommendation-cell">${statusMarkup(row, false)}</div></td>
     </tr>`;
-  }).join("");
+    markup.set(signature, html);
+    return { rowClasses, html };
+  });
+  // 行内容相同就只移动节点并更新位置。额外保留至多一页，避免来回排序反复解析表格。
+  const pool = body.rowPool || new Map();
+  const nextPool = new Map();
   monthlyCostTriggerState = new WeakMap();
-  for (const trigger of $("#comparison-body").querySelectorAll("[data-monthly-cost-index]")) {
-    const row = visible[Number(trigger.dataset.monthlyCostIndex)];
-    monthlyCostTriggerState.set(trigger, { row, currency, ranking: monthlyCostRankingFor(row, monthlyCostRankings) });
+  // 先移除失效行，否则第一行变价会让之后每一行都被 insertBefore 移动一次。
+  const wanted = new Set(fragments.map(fragment => fragment.html));
+  for (const [html, nodes] of pool) {
+    if (!wanted.has(html)) for (const node of nodes) node.remove();
   }
+  fragments.forEach(({ rowClasses, html }, index) => {
+    let node = pool.get(html)?.pop();
+    if (!node) {
+      body.insertAdjacentHTML('beforeend', html);
+      node = body.lastElementChild;
+      hydrateIcons(node);
+    }
+    if (!nextPool.has(html)) nextPool.set(html, []);
+    nextPool.get(html).push(node);
+    if (node.className !== rowClasses) node.className = rowClasses;
+    const position = String(firstVisibleIndex + index);
+    if (node.dataset.offerPosition !== position) node.dataset.offerPosition = position;
+    const trigger = node.querySelector('[data-monthly-cost-index]');
+    if (trigger) {
+      if (trigger.dataset.monthlyCostIndex !== String(index)) trigger.dataset.monthlyCostIndex = index;
+      const row = visible[index];
+      monthlyCostTriggerState.set(trigger, { row, currency, ranking: monthlyCostRankingFor(row, monthlyCostRankings) });
+    }
+    if (body.children[index] !== node) body.insertBefore(node, body.children[index] || null);
+  });
+  while (body.children.length > fragments.length) body.lastElementChild.remove();
+  let spare = fragments.length;
+  for (const [html, nodes] of pool) {
+    if (!spare) break;
+    if (nodes.length && !nextPool.has(html)) {
+      nextPool.set(html, [nodes[0]]);
+      spare--;
+    }
+  }
+  body.lastMarkup = markup;
+  body.rowPool = nextPool;
   for (const heading of document.querySelectorAll("th[data-sort-keys]")) {
     const keys = heading.dataset.sortKeys.split(" ");
     heading.setAttribute("aria-sort", keys.includes(state.filters.sortBy) ? (state.filters.sortDirection === "asc" ? "ascending" : "descending") : "none");
@@ -1004,7 +1057,6 @@ function renderRows() {
   $("#empty-state-action-label").textContent = emptyCopy.actionLabel;
   $("#empty-state").hidden = visible.length > 0;
   $(".table-wrap").hidden = visible.length === 0;
-  hydrateIcons($("#comparison-body"));
 }
 
 // 条长只做同模型月成本相对比较，排名来自完整筛选结果。
@@ -1188,7 +1240,7 @@ function render(data, { preservePage = false } = {}) {
   state.refreshPreflight = data.refreshPreflight || null;
   renderRefreshPreflight();
   renderAuthStatus();
-if (!preservePage) { state.page = 0; pageFilterKey = null; }
+  if (!preservePage) { state.page = 0; pageFilterKey = null; }
   const allComparisons = data.comparisons || [];
   state.comparisons = data.comparisons || [];
   state.rows = flattenComparisonRows(state.comparisons);
@@ -1199,7 +1251,13 @@ if (!preservePage) { state.page = 0; pageFilterKey = null; }
   state.modelTextByRow = index.modelTextByRow;
   state.stationById = index.stationById;
   state.reference = data.references;
-  renderComparisonMode();
+  if (state.renderedMode !== state.comparisonMode) {
+    $('#comparison-body').rowPool = null;
+    renderComparisonMode();
+    state.renderedMode = state.comparisonMode;
+  } else {
+    renderStationErrors();
+  }
   state.filters.showUnmatched = Boolean(data.settings?.showUnmatched);
   $("#show-unmatched").checked = state.filters.showUnmatched;
   $("#cheapest-group-only").checked = state.filters.cheapestGroupOnly;
@@ -1207,7 +1265,9 @@ if (!preservePage) { state.page = 0; pageFilterKey = null; }
   renderStationFilter(state.rows);
   renderRefreshStationOptions();
   renderFacetFilters(state.rows);
-  renderModelFilter();
+  const modelInputs = document.querySelectorAll('[data-model-filter]');
+  if (modelInputs.length !== Math.max(modelFilterBoxCount, state.filters.models.length) ||
+      [...modelInputs].some((el, i) => el.value !== (state.filters.models[i] || ''))) renderModelFilter();
   $("#sort-by").value = state.filters.sortBy;
   $("#sort-secondary").value = state.filters.sortSecondary;
   $("#sort-direction").value = state.filters.sortDirection;
@@ -1644,7 +1704,7 @@ $("#refresh-station").addEventListener("click", async event => {
   try {
     const data = await callService("REFRESH_STATION", { stationIds });
     lastRefreshSummary = data.refreshSummary;
-    render(data);
+    render(data, { preservePage: true });
     $("#refresh-station-menu").open = false;
     if (!lastRefreshSummary?.total) toast("所选站点没有可查询的数据");
     else toast(`指定站点查询完成，${lastRefreshSummary.successCount} 成功，${lastRefreshSummary.errorCount} 失败`);

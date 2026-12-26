@@ -38,11 +38,12 @@ test("上下文长度分档按单次请求长度选一档，不并列成两行",
   assert.equal(longOffers[0].prices.input, shortOffers[0].prices.input * 2);
 });
 
-test("站点画像给了单次请求长度时以画像为准，盖过用量均值", () => {
+test('站点按次摊销画像不能改变上下文输入选档', () => {
   const comparisons = comparisonsFor({ input: 100000, output: 0, requests: 1 }, { billingProfile: { tokensPerRequest: 400000, source: "manual" } });
   const offers = comparisons.flatMap(comparison => comparison.offers.filter(offer => offer.modelName === "grok-4.5"));
   assert.equal(offers.length, 1);
-  assert.equal(offers[0].prices.input, comparisonsFor({ input: 300000, output: 0, requests: 1 }).flatMap(comparison => comparison.offers.filter(offer => offer.modelName === "grok-4.5"))[0].prices.input);
+  assert.equal(offers[0].prices.input, 2);
+  assert.equal(offers[0].tokensPerRequest, 400000);
 });
 
 const SUB2API_RAW = {

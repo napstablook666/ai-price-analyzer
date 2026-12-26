@@ -96,7 +96,22 @@ export function getProxyPriceQuote(item = {}, groupRatio = 1, rechargeRate = 1, 
   };
 }
 
+export function promptLength(usage) {
+  const count = Number(usage.requests);
+  return count > 0 ? (tokenTotalOf(usage) - (Number(usage.output) || 0)) / count : 0;
+}
+
+// 相邻档用 max=N / min=N+1 表示时，前档含 N；同边界则后档优先。
+export function tierUpperBound(item, siblings) {
+  if (item.max_tokens == null) return Infinity;
+  const end = Number(item.max_tokens);
+  return siblings.some(other => other.model_name === item.model_name && other.proxy_group_name === item.proxy_group_name && Number(other.min_tokens) === end + 1) ? end + 1 : end;
+}
+function missingCharge(prices, usage) {
+  return MIX_KEYS.some(key => Number(usage[key]) > 0 && (!Number.isFinite(prices[key]) || prices[key] < 0));
+}
 export function workloadCost(prices = {}, usage = {}) {
+  if (missingCharge(prices, usage) && !(prices.request > 0 && prices.input == null && prices.output == null)) return null;
   const perMillion = (price, tokens) => (Number.isFinite(price) ? price : 0) * ((Number(tokens) || 0) / 1_000_000);
   return perMillion(prices.input, usage.input) +
     perMillion(prices.cacheRead ?? prices.input, usage.cacheRead) +
@@ -158,8 +173,8 @@ function referencePrices(model, exchangeRate = 1) {
   if (!model) return null;
   const factor = Number(exchangeRate) || 1;
   return {
-    input: (Number(model.input) || 0) * factor,
-    output: (Number(model.output) || 0) * factor,
+    input: Number.isFinite(model.input) ? model.input * factor : null,
+    output: Number.isFinite(model.output) ? model.output * factor : null,
     cacheRead: Number.isFinite(model.cacheRead) ? model.cacheRead * factor : null,
     cacheWrite: Number.isFinite(model.cacheWrite) ? model.cacheWrite * factor : null,
     ...(Number.isFinite(model.cacheWrite1h) ? { cacheWrite1h: model.cacheWrite1h * factor } : {}),
@@ -232,7 +247,7 @@ export function confidenceScore(row) {
 function resolveRequestPricing(comparisons) {
   for (const comparison of comparisons) {
     const tokenUnitPrices = comparison.offers
-      .filter(offer => offer.billingMode !== "request" && !offer.pricingUnavailable)
+      .filter(offer => offer.billingMode !== "request" && !offer.pricingUnavailable && !offer.stale && !offer.incomplete && offer.groupAvailable !== false)
       .map(offer => Number(offer.blendedUnitPrice))
       .filter(price => Number.isFinite(price) && price > 0);
     const referenceUnitPrice = tokenUnitPrices.length ? Math.min(...tokenUnitPrices) : null;
@@ -257,13 +272,22 @@ function classifyOffer(offer) {
   return "fair";
 }
 
+// 规范模型可能合并多个变体；只有双方的规格名也一致时才自动参加比较。
+export function sameSpecification(row) {
+  if (row.matchRuleId === 'exact' || row.matchRuleId === 'manual') return true;
+  if (row.matchRuleId !== 'canonical') return false;
+  const spec = name => String(name || '').trim().toLowerCase().split('/').at(-1);
+  return Boolean(row.modelName && spec(row.modelName) === spec(row.primaryOfficialName));
+}
 export function addRecommendationStatus(comparisons, { evidenceThreshold = 60 } = {}) {
   const threshold = Math.max(0, Math.min(100, Number(evidenceThreshold) || 0));
   for (const comparison of comparisons) {
     const eligible = comparison.comparisonGroup === "public" ? [] : comparison.offers.filter(offer =>
-      !offer.pricingUnavailable && (offer.billingMode ?? "token") === "token" && offer.matchRuleId === "exact" &&
+      !offer.incomplete && !offer.stale && offer.groupAvailable !== false && Number.isFinite(offer.monthlyCostPaid ?? offer.monthlyCost) &&
+      !offer.pricingUnavailable && (offer.billingMode ?? "token") === "token" && sameSpecification(offer) &&
       Number(offer.officialMonthlyCost) > 0 && Number(offer.confidenceScore) >= threshold);
-    let recommended = eligible.reduce((current, offer) => !current || offer.monthlyCost < current.monthlyCost ? offer : current, null);
+    const paid = offer => offer.monthlyCostPaid ?? offer.monthlyCost;
+    const recommended = eligible.reduce((best, offer) => !best || paid(offer) < paid(best) ? offer : best, null);
     for (const offer of comparison.offers) {
       // 「按次」行的成本口径是摊出来的，不给档位。
       const mode = offer.billingMode ?? "token";
@@ -309,14 +333,14 @@ export function buildComparisonRows({ stations = [], snapshots = [], references 
     snapshot.normalized.data.forEach((item, itemIndex) => {
       if (item.catalogOnly) return;
       // 按用量分档（上下文长度区间）只留命中当前单次请求长度的那一档：同一模型在表里只出一行，
-      // 单价与月成本都按这一档算。长度取站点画像的 tokensPerRequest，没配就用估算用量的均值。
+      // 上下文按单次输入（含缓存）选档；按次摊销画像包含输出，不能用来判断输入阈值。
       // 时段档、按秒档不在这里过滤，它们各自成行（见下面 rowTierKey）。
       if (item.min_tokens != null || item.max_tokens != null) {
-        const length = tokensPerRequest;
+        const length = promptLength(usage);
         const lower = item.min_tokens == null ? 0 : Number(item.min_tokens);
-        const upper = item.max_tokens == null ? Infinity : Number(item.max_tokens);
-        // 没有用量数据时保留最低档，保证每个模型仍有代表价，不会整行消失。
-        const missed = length > 0 ? length < lower || length >= upper : lower > 0;
+        const above = item.max_tokens != null && length >= Number(item.max_tokens) &&
+          (length >= Number(item.max_tokens) + 1 || length >= tierUpperBound(item, snapshot.normalized.data));
+        const missed = length > 0 ? length < lower || above : lower > 0;
         if (missed) return;
       }
       const matches = matchModelWithOverrides(item.model_name, referenceList, { stationId: station.id, index: matchingIndex });
@@ -390,15 +414,23 @@ export function buildComparisonRows({ stations = [], snapshots = [], references 
             degradedReasons: snapshot.degradedReasons || snapshot.rawMeta?.degradedReasons || snapshot.normalized?.degradedReasons || [],
             invalidPricingValues: snapshot.invalidPricingValues || snapshot.normalized?.invalidPricingValues || [],
             unpricedModels: snapshot.unpricedModels || snapshot.normalized?.unpricedModels || [],
-            collectedAt: snapshot.collectedAt,
+            stale: snapshot.status === 'error',
+            collectedAt: snapshot.status === 'error' ? snapshot.lastSuccessAt || null : snapshot.collectedAt,
+            groupAvailable: !Object.keys(snapshot.normalized.usable_group || {}).length || Object.hasOwn(snapshot.normalized.usable_group, group),
+            contextTier: item.min_tokens != null || item.max_tokens != null,
+            contextRange: [item.min_tokens ?? null, item.max_tokens ?? null],
             sourceFormat: snapshot.source || snapshot.normalized.sourceFormat || "unknown"
           };
           for (const reason of priceQuote.pricingUnavailableReasons) row.pricingUnavailableReasons.add(reason);
           if (!row.sourceCurrency) row.sourceCurrency = priceQuote.sourceCurrency;
           else if (row.sourceCurrency !== priceQuote.sourceCurrency) row.sourceCurrency = "MIXED";
           row.quotedInSourceCurrency ||= priceQuote.quotedInSourceCurrency;
-          if ((Number(usage.cacheWrite1h) || 0) > 0 && !Number.isFinite(costPrices?.cacheWrite1h)) {
+          if (billingMode === 'token' && (Number(usage.cacheWrite1h) || 0) > 0 && !Number.isFinite(costPrices?.cacheWrite1h)) {
             row.pricingUnavailableReasons.add("cache_write_1h_missing");
+            costPrices = null;
+          }
+          if (costPrices && billingMode === 'token' && missingCharge(costPrices, usage)) {
+            row.pricingUnavailableReasons.add('usage_price_missing');
             costPrices = null;
           }
           if (hasUnpricedPriceGap) {
@@ -425,8 +457,10 @@ export function buildComparisonRows({ stations = [], snapshots = [], references 
               };
               row.officialCandidates.set(candidateKey, candidate);
             }
-            const officialQuotedPrices = stationCategory === "public" ? null : referencePrices(official, 1);
-            const officialPrices = stationCategory === "public" ? null : referencePrices(official, references.openRouterRechargeRate || references.exchangeRate || 1);
+            const tier = official.promptTiers?.findLast(entry => entry.min <= promptLength(usage));
+            const selected = tier ? { ...official, ...tier } : official;
+            const officialQuotedPrices = isPublic ? null : referencePrices(selected, 1);
+            const officialPrices = isPublic ? null : referencePrices(selected, references.exchangeRate || references.openRouterRechargeRate || 1);
             if (officialQuotedPrices) {
               candidate.quotedPrices ||= {};
               addPrices(candidate.quotedPrices, officialQuotedPrices);
@@ -434,7 +468,8 @@ export function buildComparisonRows({ stations = [], snapshots = [], references 
             if (officialPrices) {
               candidate.prices ||= {};
               addPrices(candidate.prices, officialPrices);
-              candidate.monthlyCost += workloadCost(officialPrices, usage);
+              const cost = workloadCost(officialPrices, usage);
+              candidate.monthlyCost = cost === null || candidate.monthlyCost === null ? null : candidate.monthlyCost + cost;
             }
           }
           if (quotedPrices.cacheRead === null) {
@@ -445,7 +480,7 @@ export function buildComparisonRows({ stations = [], snapshots = [], references 
             row.cacheWriteEstimated = true;
             row.estimatedFields.add("cacheWrite");
           }
-          if (!isPublic && costPrices) row.monthlyCost += workloadCost(costPrices, usage);
+          if (!isPublic && costPrices) row.monthlyCost += billingMode === 'request' ? costPrices.request * requestCount : workloadCost(costPrices, usage);
           if (item.tier_name) row.tierNames.add(item.tier_name);
           grouped.set(rowKey, row);
         }
@@ -473,9 +508,6 @@ export function buildComparisonRows({ stations = [], snapshots = [], references 
       name: candidate.name,
       provider: candidate.provider,
       monthlyCost: Number.isFinite(candidate.monthlyCost) ? candidate.monthlyCost : null,
-      diffPercent: row.stationCategory !== "public" && !row.pricingUnavailable && Number.isFinite(row.monthlyCost) && candidate.monthlyCost > 0
-        ? ((row.monthlyCost - candidate.monthlyCost) / candidate.monthlyCost) * 100
-        : null,
       officialBlendedUnitPrice: row.stationCategory === "public" || !Number.isFinite(candidate.monthlyCost)
         ? null
         : blendedUnitPrice(candidate.monthlyCost, usage)
@@ -487,7 +519,7 @@ export function buildComparisonRows({ stations = [], snapshots = [], references 
     const faceMonthlyCost = rechargeFactor > 0 ? row.monthlyCost / rechargeFactor : row.monthlyCost;
     const rechargePlan = row.stationCategory === "public" || row.pricingUnavailable
       ? null
-      : resolveRechargeTier(rowStation?.rechargeTiers, faceMonthlyCost);
+      : resolveRechargeTier(effectiveRecharge(rowStation, latestByStation.get(row.stationId)).tiers ?? rowStation?.rechargeTiers, faceMonthlyCost);
     // 渠道实付优先：有收银台证据就按「实付人民币 / 面值额度」折，覆盖档位推算。
     // 没有证据才走「面值 × 落档折扣 × rechargeFactor」。两者都不成立时退回原价。
     const paidPayment = row.stationCategory === "public" || row.pricingUnavailable
@@ -508,6 +540,10 @@ export function buildComparisonRows({ stations = [], snapshots = [], references 
     } else {
       monthlyCostPaid = row.monthlyCost;
       monthlyCostPaidSource = "derived";
+    }
+    for (const candidate of officialCandidates) {
+      candidate.diffPercent = Number.isFinite(monthlyCostPaid) && candidate.monthlyCost > 0
+        ? (monthlyCostPaid - candidate.monthlyCost) / candidate.monthlyCost * 100 : null;
     }
     const offer = {
       stationId: row.stationId,
@@ -546,11 +582,14 @@ export function buildComparisonRows({ stations = [], snapshots = [], references 
       ...(paidPayment ? { rechargePayment: paidPayment } : {}),
       costCurrency: row.stationCategory === "public" ? row.sourceCurrency : null,
       officialMonthlyCost: row.stationCategory === "public" || !primary ? null : primary.monthlyCost,
-      diffPercent: row.stationCategory !== "public" && !row.pricingUnavailable && primary && Number.isFinite(row.monthlyCost) && primary.monthlyCost > 0 ? ((row.monthlyCost - primary.monthlyCost) / primary.monthlyCost) * 100 : null,
+      diffPercent: officialCandidates[0]?.diffPercent ?? null,
+      stale: row.stale, groupAvailable: row.groupAvailable, contextTier: row.contextTier,
+      ...(row.contextTier ? { contextRange: row.contextRange } : {}),
+      rechargeFactor,
       // 按次成本摊进 token 分母会污染口径，折算单价改用 requestUnitPrice（见下方补算）。
-      blendedUnitPrice: row.stationCategory === "public" || row.pricingUnavailable || row.billingMode !== "token" ? null : blendedUnitPrice(row.monthlyCost, usage),
+      blendedUnitPrice: row.stationCategory === "public" || row.pricingUnavailable || row.billingMode !== "token" ? null : blendedUnitPrice(monthlyCostPaid, usage),
       blendedMix: row.stationCategory === "public" || row.pricingUnavailable || row.billingMode !== "token" ? null : blendedMixOf(usage),
-      officialBlendedUnitPrice: row.stationCategory === "public" || !primary ? null : blendedUnitPrice(primary.monthlyCost, usage),
+      officialBlendedUnitPrice: row.stationCategory === "public" || !Number.isFinite(primary?.monthlyCost) ? null : blendedUnitPrice(primary.monthlyCost, usage),
       evidence: row.evidence,
       pricingUnavailable: row.pricingUnavailable,
       pricingUnavailableReasons: [...row.pricingUnavailableReasons].sort(),
@@ -597,7 +636,7 @@ export function flattenComparisonRows(comparisons) {
 export function buildStationIndexes(comparisons = []) {
   const ratiosByStation = new Map();
   for (const offer of flattenComparisonRows(comparisons)) {
-    if (offer.stationCategory === "public" || offer.pricingUnavailable || offer.incomplete) continue;
+    if (offer.stationCategory === "public" || offer.pricingUnavailable || offer.incomplete || offer.stale || offer.groupAvailable === false) continue;
     const ratio = Number(offer.blendedUnitPrice) / Number(offer.officialBlendedUnitPrice);
     if (!Number.isFinite(ratio) || ratio <= 0) continue;
     if (!ratiosByStation.has(offer.stationId)) ratiosByStation.set(offer.stationId, { stationName: offer.stationName, ratios: [] });
@@ -622,7 +661,7 @@ export function buildStationIndexes(comparisons = []) {
 
 export function summarizeComparisons(comparisons) {
   const offers = flattenComparisonRows(comparisons);
-  const best = offers.filter(offer => Number.isFinite(offer.monthlyCost)).sort((a, b) => a.monthlyCost - b.monthlyCost)[0];
+  const best = offers.filter(offer => offer.recommended && Number.isFinite(offer.diffPercent)).sort((a,b) => a.diffPercent - b.diffPercent)[0];
   return {
     modelCount: new Set(comparisons.map(comparison => comparison.canonicalModel)).size,
     offerCount: offers.length,

@@ -85,8 +85,16 @@ export function parseOpenRouterData(json) {
       display_name: model.name || id,
       aliases,
       provider: id.split("/")[0] || "OpenRouter",
-      input: input ?? 0,
-      output: output ?? 0,
+      input, output,
+      cacheWrite1h: pricePerMillion(pricing.input_cache_write_1h),
+      promptTiers: (Array.isArray(pricing.overrides) ? pricing.overrides : [])
+        .filter(t => Number(t?.min_prompt_tokens) > 0 && !t.utc_start && !t.utc_days)
+        .map(t => {
+          const prices = { ...pricing, ...t };
+          return { min: Number(t.min_prompt_tokens), input: pricePerMillion(prices.prompt), output: pricePerMillion(prices.completion),
+            cacheRead: pricePerMillion(prices.input_cache_read), cacheWrite: pricePerMillion(prices.input_cache_write),
+            cacheWrite1h: pricePerMillion(prices.input_cache_write_1h) };
+        }).sort((a,b) => a.min - b.min),
       cacheRead: pricePerMillion(pricing.input_cache_read),
       cacheWrite: pricePerMillion(pricing.input_cache_write),
       request,

@@ -30,8 +30,8 @@ export function dashboardPriceLines(prices = {}, row = {}, official = false) {
   return [
     ["输入", prices.input, false],
     ["输出", prices.output, false],
-    [`缓存读${readEstimated ? "（估算）" : ""}`, prices.cacheRead ?? prices.input, false],
-    [`缓存写${writeEstimated ? "（估算）" : ""}`, prices.cacheWrite ?? prices.input, false],
+    [`缓存读${readEstimated ? "（估算）" : ""}`, prices.cacheRead, false],
+    [`缓存写${writeEstimated ? "（估算）" : ""}`, prices.cacheWrite, false],
     ...(prices.cacheWrite1h === null || prices.cacheWrite1h === undefined ? [] : [["缓存写入（1h）", prices.cacheWrite1h, false]]),
     ...(prices.request === null || prices.request === undefined ? [] : [["按次", prices.request, false]])
   ];

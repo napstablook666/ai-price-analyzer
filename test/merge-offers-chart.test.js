@@ -300,7 +300,7 @@ test("dashboard aligns price matrices and exposes same-model monthly cost rankin
   assert.match(script, /<span class="price-mini-label">缓存<\/span>/);
   assert.match(script, /class="price-mini-pair"><span class="price-mini-official">/);
   // 官方和中转同价时不重复写两遍，省掉箭头，一排三个缓存胶囊才放得下
-  assert.match(script, /if \(entry\.official && entry\.relay && officialText === relayText\)/);
+  assert.match(script, /if \(!tone && entry\.official && entry\.relay && officialText === relayText\)/);
   assert.match(script, /<td data-label="月成本 · 折算单价" class="cost-combined-cell is-section-start paid-only-column"/);
   assert.equal(script.includes('data-label="折算单价"'), false);
   assert.equal(script.includes('class="blended-cell'), false);

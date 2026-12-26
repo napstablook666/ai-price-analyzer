@@ -1384,8 +1384,9 @@ test("maps OpenRouter USD credits to the unified CREDITS benchmark", () => {
   assert.equal(official.price_currency, "USD");
   assert.equal(offer.officialCurrency, "CREDITS");
   assert.equal(offer.officialQuotedPrices.input, 5);
-  assert.equal(offer.officialPrices.input, 35);
-  assert.equal(offer.officialMonthlyCost, 56);
+  // 已选汇率优先于旧基准缓存，不能在同一行同时使用两套汇率。
+  assert.equal(offer.officialPrices.input, 25);
+  assert.equal(offer.officialMonthlyCost, 40);
 });
 
 test("primary official selection preserves name ranks, unavailable costs and stable ties", () => {
@@ -1437,7 +1438,7 @@ test("comparison keeps the primary official and complete candidate ordering for 
       provider: "finite",
       names: [modelName, "gpt-4o:batch", modelName],
       providers: ["finite", "test", "test"],
-      costs: [4, 0, null]
+      costs: [4, null, null]
     }
   ];
   for (const item of cases) {
@@ -3293,7 +3294,7 @@ test("collects fuck-everyone directly and compares unconfirmed recharge rates at
     stations: [preset],
     snapshots: [unknownSnapshot],
     references: { models: [{ name: "text-model", provider: "openai", input: 1, output: 1 }] },
-    usage: DEFAULT_MONTHLY_USAGE
+    usage: { input: 1_000_000, output: 200_000 }
   }));
   const offer = rows.find(row => row.canonicalModel === "text-model")?.offers[0];
   assert.equal(offer.pricingUnavailable, false);
@@ -3305,7 +3306,7 @@ test("collects fuck-everyone directly and compares unconfirmed recharge rates at
     stations: [{ ...preset, priceCurrency: "CNY", priceCurrencyVerified: true }],
     snapshots: [confirmedSnapshot],
     references: { models: [{ name: "text-model", provider: "openai", input: 1, output: 1 }] },
-    usage: DEFAULT_MONTHLY_USAGE
+    usage: { input: 1_000_000, output: 200_000 }
   });
   assert.equal(rechargeRows.find(row => row.canonicalModel === "text-model")?.offers[0].pricingUnavailable, false);
 

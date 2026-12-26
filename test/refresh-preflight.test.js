@@ -463,7 +463,7 @@ test("GET_DASHBOARD prepares legacy station data and scheduler collection uses t
   const rechargeSnapshot = {
     id: `${rechargeUnverified.id}:legacy`, stationId: rechargeUnverified.id, stationName: rechargeUnverified.name, collectedAt: Date.now(),
     normalizationVersion: NORMALIZATION_VERSION, status: "success", source: "legacy-fixture",
-    normalized: { sourceFormat: "generic", group_ratio: { default: 1 }, data: [{ model_name: "recharge-model", input_price: 1, output_price: 2, price_currency: "CREDITS" }] }
+    normalized: { sourceFormat: "generic", group_ratio: { default: 1 }, data: [{ model_name: "recharge-model", input_price: 1, output_price: 2, cache_read_price: 0.1, cache_write_price: 1.5, price_currency: "CREDITS" }] }
   };
   await withWorker({ stations: [station, ...protectedStations, disabledProtected, stringDisabledProtected, rechargeUnverified], snapshots: [snapshot, ...protectedSnapshots, disabledSnapshot, stringDisabledSnapshot, rechargeSnapshot], values: { references: { fetchedAt: Date.now(), exchangeRateFetchedAt: Date.now(), models: [], exchangeRate: 8.2 } } }, {}, async (worker, stores) => {
     const dashboard = responseData(await worker.send("GET_DASHBOARD"));
@@ -528,7 +528,7 @@ test("GET_DASHBOARD compares false and missing recharge verification at 1:1", as
     id: `${station.id}:legacy`, stationId: station.id, stationName: station.name, collectedAt: Date.now(),
     normalizationVersion: NORMALIZATION_VERSION, status: "success", source: "legacy-fixture",
     ...(station.id === confirmedStation.id ? {} : { rechargeRateVerified: true }),
-    normalized: { sourceFormat: "generic", group_ratio: { default: 1 }, data: [{ model_name: `${station.id}-model`, input_price: 1, output_price: 2, price_currency: "CREDITS" }] }
+    normalized: { sourceFormat: "generic", group_ratio: { default: 1 }, data: [{ model_name: `${station.id}-model`, input_price: 1, output_price: 2, cache_read_price: 0.1, cache_write_price: 1.5, price_currency: "CREDITS" }] }
   }));
 
   await withWorker({ stations, snapshots, values: { references: { fetchedAt: Date.now(), exchangeRateFetchedAt: Date.now(), models: [], exchangeRate: 8.2 } } }, {}, async worker => {

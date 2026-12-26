@@ -90,7 +90,7 @@ export function monthlyCostModelKey(row) {
 export function buildMonthlyCostRankings(rows = [], monthlyCostForRow = effectiveMonthlyCost) {
   const byModel = new Map();
   rows.forEach((row, position) => {
-    if (row?.stationCategory === "public" || row?.pricingUnavailable) return;
+    if (row?.stationCategory === "public" || row?.pricingUnavailable || row?.stale || row?.incomplete || row?.groupAvailable === false || row?.recommendationEligible === false) return;
     // 有充值阶梯的站按落档后的实付金额排名，否则名次会和表里显示的金额对不上。
     const rawMonthlyCost = monthlyCostForRow(row);
     if (rawMonthlyCost === null || rawMonthlyCost === undefined || rawMonthlyCost === "") return;
